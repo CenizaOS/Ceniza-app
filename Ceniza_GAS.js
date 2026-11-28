@@ -7,7 +7,7 @@
 // código queda pegado en el editor pero la web app sigue sirviendo el viejo,
 // sin ningún aviso. El síntoma es siempre el mismo —"publiqué el arreglo y no
 // funciona"— y hasta ahora solo se podía diagnosticar a base de capturas.
-const VERSION_BACKEND = "2026.11.28";
+const VERSION_BACKEND = "2026.11.28b";
 
 const SHEET_ID = "1xWtQo2E4supdMs0vpHMvMQNXxEsiCI53j399qJzV8RE";
 // La hoja y el mes activo se abren SOLO cuando una consulta los necesita.
@@ -472,13 +472,14 @@ function getProduccion() {
     if (!row[1] || row[1] === "") continue;
     const estado = row[11] || "";
     if (!estadosProduccion.includes(estado)) continue;
-    const fechaStr = row[12] || "";
+    const fechaStr    = _normFechaVE(row[12]);
+    const fechaRegStr = _normFechaVE(row[0]);
     pedidos.push({
       fila:           i + 1,
-      fechaRegistro:  row[0] || "",
+      fechaRegistro:  fechaRegStr,
       fechaEntrega:   fechaStr,
-      fechaSort:      fechaStr ? fechaStr.split("/").reverse().join("") : "999999",
-      fechaRegSort:   row[0] ? row[0].split("/").reverse().join("") : "000000",
+      fechaSort:      fechaStr ? fechaStr.split("/").reverse().join("") : "99999999",
+      fechaRegSort:   fechaRegStr ? fechaRegStr.split("/").reverse().join("") : "00000000",
       cliente:        row[1],
       telefono:       row[2]  || "",
       producto:       row[3]  || "",
@@ -537,7 +538,7 @@ function getProduccion() {
     if (!estadosCarga.includes(row[11] || "")) continue;
     // La joyería no se cose: no ocupa capacidad del taller.
     if (_esJoya(row[3])) continue;
-    const f = row[12] || "";
+    const f = _normFechaVE(row[12]);
     if (!f) continue;
     cargaPorDia[f] = (cargaPorDia[f] || 0) + 1;
   }
@@ -556,6 +557,34 @@ function getProduccion() {
 // fecha vuelve como objeto, y hacerle .split lanzaba "str.split is not a
 // function", tumbando la ruta entera. Que se defienda aquí evita que ese
 // despiste vuelva a romper nada, porque esta función la llama medio backend.
+// Normaliza fechas de la hoja ("1/12/2026", "01/12/26", "2026-12-01" o Date)
+// a "dd/MM/yyyy" con ceros delante. Sheets suele quitar el cero inicial en
+// los días 1–9 ("1/12/2026"), rompiendo el cruce exacto contra "01/12/2026".
+function _normFechaVE(str) {
+  if (!str) return "";
+  if (Object.prototype.toString.call(str) === "[object Date]") {
+    if (isNaN(str.getTime())) return "";
+    return Utilities.formatDate(str, "America/Caracas", "dd/MM/yyyy");
+  }
+  const s = String(str).trim();
+  if (!s) return "";
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) {
+    const p = s.slice(0, 10).split("-");
+    return p[2] + "/" + p[1] + "/" + p[0];
+  }
+  const p = s.split("/");
+  if (p.length === 3) {
+    const d = p[0].trim().padStart(2, "0");
+    const m = p[1].trim().padStart(2, "0");
+    let y = p[2].trim();
+    if (y.length === 2) y = "20" + y;
+    if (/^\d{2}$/.test(d) && /^\d{2}$/.test(m) && /^\d{4}$/.test(y)) {
+      return d + "/" + m + "/" + y;
+    }
+  }
+  return s;
+}
+
 function _parseFechaVE(str) {
   if (!str) return null;
   if (Object.prototype.toString.call(str) === "[object Date]") {
@@ -570,7 +599,7 @@ function _parseFechaVE(str) {
 function getEntregas(fechaParam) {
   const ws    = hoja().getSheetByName("Pedidos " + mesActivo());
   const datos = ws.getDataRange().getDisplayValues();
-  const fechaBuscar = fechaParam || Utilities.formatDate(new Date(), "America/Caracas", "dd/MM/yyyy");
+  const fechaBuscar = _normFechaVE(fechaParam) || Utilities.formatDate(new Date(), "America/Caracas", "dd/MM/yyyy");
   const estadosEntrega    = ["Entregado a delivery", "Entregado a cliente"];
 
   const cedulaMap = {};
@@ -621,12 +650,13 @@ function getEntregas(fechaParam) {
   for (let i = 1; i < datos.length; i++) {
     const row = datos[i];
     if (!row[1] || row[1] === "") continue;
-    const fechaEntrega = row[12] || "";
+    const fechaEntrega = _normFechaVE(row[12]);
+    const fechaReg     = _normFechaVE(row[0]);
     const estado       = row[11] || "";
     if (estado === "Cancelado") continue;
 
     const coincideFecha = (fechaEntrega === fechaBuscar) ||
-                          (fechaEntrega === "" && estadosEntrega.includes(estado) && row[0] === fechaBuscar);
+                          (fechaEntrega === "" && estadosEntrega.includes(estado) && fechaReg === fechaBuscar);
     if (!coincideFecha) continue;
 
     // La joyería aparece en Delivery desde que se registra, IGUAL que los
@@ -1006,7 +1036,7 @@ function getHistorial(responsable, fecha, desde) {
   const estadosHistorial = ["Entregado a cliente", "Entregado a delivery"];
   const pedidos = [];
   const respFiltro = responsable ? normalizarResponsable(responsable) : null;
-  const fechaFiltro = (fecha || "").trim();
+  const fechaFiltro = fecha ? _normFechaVE(fecha) : "";
   const desdeObj    = desde ? _parseFechaVE(desde.trim()) : null;
   // Contar SIEMPRE el total sin acotar por fecha: recorrer la hoja es barato,
   // lo caro es serializar miles de pedidos. Así las pantallas pueden pedir solo
@@ -1026,7 +1056,9 @@ function getHistorial(responsable, fecha, desde) {
       if (respFiltro && normalizarResponsable(row[14]) !== respFiltro) continue;
       totalGeneral++;
       // La fecha de referencia es la misma que usa el frontend al agrupar
-      const fechaRef = row[12] || row[0] || "";
+      const fechaReg = _normFechaVE(row[0]);
+      const fechaEnt = _normFechaVE(row[12]);
+      const fechaRef = fechaEnt || fechaReg;
       if (fechaFiltro && fechaRef !== fechaFiltro) continue;
       if (desdeObj) {
         const refObj = _parseFechaVE(fechaRef);
@@ -1035,8 +1067,8 @@ function getHistorial(responsable, fecha, desde) {
       pedidos.push({
         fila:          i + 1,
         hoja:          ws.getName(),
-        fechaRegistro: row[0]  || "",
-        fechaEntrega:  row[12] || "",
+        fechaRegistro: fechaReg,
+        fechaEntrega:  fechaEnt,
         cliente:       row[1],
         producto:      row[3]  || "",
         color:         row[4]  || "",
@@ -1354,7 +1386,7 @@ function getPagosPorVerificar() {
         clave:      clave,
         hoja:       ws.getName(),
         filas:      [],
-        fecha:      row[0]  || "",
+        fecha:      _normFechaVE(row[0]),
         cliente:    row[1],
         telefono:   row[2]  || "",
         metodoPago: row[16] || "",
@@ -1447,8 +1479,8 @@ function getJoyeria() {
     if (estado === "Cancelado") continue;
     const item = {
       fila:          i + 1,
-      fechaRegistro: row[0]  || "",
-      fechaEntrega:  row[12] || "",
+      fechaRegistro: _normFechaVE(row[0]),
+      fechaEntrega:  _normFechaVE(row[12]),
       cliente:       row[1],
       telefono:      row[2]  || "",
       direccion:     row[8]  || "",
