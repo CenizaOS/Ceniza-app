@@ -137,8 +137,10 @@ repiten los datos de cabecera (cliente, dirección, delivery, referencia…).
 | 25 | Referencia | pedido | Referencia del pago. Obligatoria salvo en efectivo. |
 | 26 | Verificado | pedido | La escribe **solo la dueña** al cotejar con el banco. |
 | 27 | Delivery gratis | pedido | `'true'` si no se le cobra a la clienta (2+ pantalones). |
+| 28 | Corte | ítem | `'true'` / vacío. Check de corte en Ajuste de ruedo. |
+| 29 | Costura | ítem | `'true'` / vacío. Check de costura en Ajuste de ruedo. Al marcar ambos pasa a `Ruedo listo`. |
 
-**Las cabeceras 19–27 se crean solas** si faltan, en `registrarPedidos`.
+**Las cabeceras 19–29 se crean solas** si faltan, en `registrarPedidos` (y 28–29 también en `marcarRuedo`).
 
 ### 3.2 · Hoja `Clientes`
 
@@ -506,8 +508,8 @@ No hay suite de tests. El método que funciona:
 
 | Perfil | Pantallas |
 |---|---|
-| `vendedora` | Registrar pedidos · Mis pedidos (con carga por día y tope de 30) · Comisiones · Historial · Recogidas |
-| `ruedo` | Ajuste de ruedo: cola por día (check `En producción` → `Ruedo listo`) · Semana · Historial · Arreglos |
+| `vendedora` | Registrar pedidos · Mis pedidos (con carga por día, sin tope diario) · Comisiones · Historial · Recogidas |
+| `ruedo` | Ajuste de ruedo: cola por día (dos checks por pantalón: Corte y Costura → al marcar ambos pasa a `Ruedo listo`) · Semana · Historial · Arreglos |
 | `empaque` | Control y empaquetado: cola por día (`Ruedo listo` → `Empaquetado` → `Entregado a delivery`) · Semana · Historial |
 | `delivery` | Entregas del día (por fecha de entrega) · Caja |
 | `produccion` | Cola de accesorios por empaquetar (joyería) |
@@ -519,4 +521,4 @@ Dos reglas de producto que parecen errores y no lo son:
   No es un descuido: así el repartidor ve la carga que viene y puede priorizar. **No
   "arreglarlo".**
 - **La carga por día no baja cuando el delivery entrega.** Es un conteo de lo vendido ese
-  día, no de lo pendiente. Si llegó al tope, se queda en el tope.
+  día, no de lo pendiente.

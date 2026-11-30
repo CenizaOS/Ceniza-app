@@ -7,7 +7,7 @@
 // código queda pegado en el editor pero la web app sigue sirviendo el viejo,
 // sin ningún aviso. El síntoma es siempre el mismo —"publiqué el arreglo y no
 // funciona"— y hasta ahora solo se podía diagnosticar a base de capturas.
-const VERSION_BACKEND = "2026.11.28b";
+const VERSION_BACKEND = "2026.11.30";
 
 const SHEET_ID = "1xWtQo2E4supdMs0vpHMvMQNXxEsiCI53j399qJzV8RE";
 // La hoja y el mes activo se abren SOLO cuando una consulta los necesita.
@@ -213,6 +213,7 @@ const RUTAS_ROL = {
   joyeria:          ["produccion", "duena"],
   // Qué estatus puede poner cada perfil del taller lo decide `cambiarEstado`
   cambiarEstado:    ["ruedo", "empaque", "delivery", "produccion", "duena"],
+  marcarRuedo:      ["ruedo", "duena"],
   registrarPedidos: ["vendedora", "duena"],
   editarPedido:     ["vendedora", "duena"],
   eliminarPedido:   ["vendedora", "duena"],
@@ -384,6 +385,7 @@ function doGet(e) {
     else if (accion === "comisiones")      data = getComisiones(e.parameter.quincena, e.parameter.arrastres, rolToken);
     else if (accion === "registrarPedidos") data = _conLock(() => registrarPedidos(e.parameter));
     else if (accion === "cambiarEstado")   data = cambiarEstado(e.parameter, rolToken);
+    else if (accion === "marcarRuedo")     data = _conLock(() => marcarRuedo(e.parameter, rolToken));
     else if (accion === "editarPedido")    data = editarPedido(e.parameter);
     else if (accion === "eliminarPedido")  data = eliminarPedido(e.parameter);
     else if (accion === "historial")       data = getHistorial(e.parameter.responsable, e.parameter.fecha, e.parameter.desde);
@@ -461,6 +463,64 @@ function cambiarEstado(p, rol) {
   }
 }
 
+// ─── MARCAR CORTE / COSTURA (Ajuste de ruedo, 2026-11-30) ────────────────────
+// Cada pantalón tiene dos checks independientes en Ajuste de ruedo:
+//   col 28 ("Corte") y col 29 ("Costura").
+// Al marcar ambos, el estado del pedido pasa automáticamente a "Ruedo listo"
+// para que aparezca en Control y empaquetado. Si alguno se desmarca (mientras
+// Empaquetado no lo haya tomado aún), vuelve a "En producción".
+function marcarRuedo(p, rol) {
+  try {
+    const ws = hoja().getSheetByName("Pedidos " + mesActivo());
+    if (!ws) throw new Error("Hoja no encontrada");
+    const fila = parseInt(p.fila, 10);
+    if (!fila || fila < 2) return { success: false, error: "Fila inválida" };
+    const paso = String(p.paso || "").trim().toLowerCase();
+    if (paso !== "corte" && paso !== "costura") {
+      return { success: false, error: "Paso inválido" };
+    }
+
+    const actual = String(ws.getRange(fila, 12).getDisplayValue() || "").trim();
+    const tramo  = TRAMO_TALLER.ruedo;
+    if (rol && tramo && tramo.desde.indexOf(actual) === -1) {
+      return { success: false, error: "Ese pantalón ya está en «" + actual + "». Actualiza la lista." };
+    }
+
+    if (!ws.getRange(1, 28).getValue()) ws.getRange(1, 28).setValue("Corte");
+    if (!ws.getRange(1, 29).getValue()) ws.getRange(1, 29).setValue("Costura");
+
+    const vals    = ws.getRange(fila, 28, 1, 2).getDisplayValues()[0];
+    let corte     = _esCambioDeTalla(vals[0]);
+    let costura   = _esCambioDeTalla(vals[1]);
+    // Pedidos marcados como "Ruedo listo" antes de existir los dos checks:
+    // se asumen ambos pasos hechos para que al desmarcar uno el otro siga activo.
+    if (actual === ESTADO_RUEDO_LISTO && !corte && !costura) {
+      corte = true;
+      costura = true;
+    }
+
+    const marcado = _esCambioDeTalla(p.valor);
+    if (paso === "corte") corte = marcado;
+    else costura = marcado;
+
+    const nuevoEstado = (corte && costura) ? ESTADO_RUEDO_LISTO : "En producción";
+    ws.getRange(fila, 28, 1, 2).setValues([[corte ? "true" : "", costura ? "true" : ""]]);
+    if (nuevoEstado !== actual) {
+      ws.getRange(fila, 12).setValue(nuevoEstado);
+    }
+
+    return {
+      success: true,
+      fila:    fila,
+      corte:   corte   ? "true" : "",
+      costura: costura ? "true" : "",
+      estado:  nuevoEstado
+    };
+  } catch(err) {
+    return { success: false, error: err.message };
+  }
+}
+
 // ─── PRODUCCIÓN ──────────────────────────────────────────────────────────────
 function getProduccion() {
   const ws    = hoja().getSheetByName("Pedidos " + mesActivo());
@@ -508,6 +568,11 @@ function getProduccion() {
       verificado:     String(row[25] || "").trim(),
       // Piezas de joyería (col 24). Vacío en los pantalones.
       piezas:  _esJoya(row[3]) ? _piezasDe(row) : "",
+      // Pasos de Ajuste de ruedo (col 28 Corte, col 29 Costura). Si ya venía
+      // como Ruedo listo/Empaquetado antes de existir estas columnas, se
+      // consideran ambos completados.
+      corte:   (_esCambioDeTalla(row[27]) || (estado === ESTADO_RUEDO_LISTO || estado === "Empaquetado" || estado === "Entregado a delivery")) ? "true" : "",
+      costura: (_esCambioDeTalla(row[28]) || (estado === ESTADO_RUEDO_LISTO || estado === "Empaquetado" || estado === "Entregado a delivery")) ? "true" : "",
     });
   }
   pedidos.sort((a, b) => a.fechaSort.localeCompare(b.fechaSort));
@@ -878,6 +943,8 @@ function registrarPedidos(p) {
     if (!ws.getRange(1, 25).getValue()) ws.getRange(1, 25).setValue("Referencia");
     if (!ws.getRange(1, 26).getValue()) ws.getRange(1, 26).setValue("Verificado");
     if (!ws.getRange(1, 27).getValue()) ws.getRange(1, 27).setValue("Delivery gratis");
+    if (!ws.getRange(1, 28).getValue()) ws.getRange(1, 28).setValue("Corte");
+    if (!ws.getRange(1, 29).getValue()) ws.getRange(1, 29).setValue("Costura");
 
     const colB = ws.getRange(1, 2, ws.getLastRow() || 1, 1).getValues();
     let ultimaFila = 1;
