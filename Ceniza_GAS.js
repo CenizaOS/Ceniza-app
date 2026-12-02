@@ -7,7 +7,7 @@
 // código queda pegado en el editor pero la web app sigue sirviendo el viejo,
 // sin ningún aviso. El síntoma es siempre el mismo —"publiqué el arreglo y no
 // funciona"— y hasta ahora solo se podía diagnosticar a base de capturas.
-const VERSION_BACKEND = "2026.12.01";
+const VERSION_BACKEND = "2026.12.01b";
 
 const SHEET_ID = "1xWtQo2E4supdMs0vpHMvMQNXxEsiCI53j399qJzV8RE";
 // La hoja y el mes activo se abren SOLO cuando una consulta los necesita.
@@ -168,7 +168,7 @@ function _leerPines() {
 // `empaque` (Empaquetado de pantalones).
 // Es la ÚNICA lista: `cambiarPin` valida contra ella, así que un perfil nuevo
 // puede recibir su PIN desde la app sin tocar código.
-const ROLES = ["vendedora", "ruedo", "empaque", "delivery", "produccion", "duena"];
+const ROLES = ["vendedora", "ruedo", "empaque", "delivery", "produccion", "inventario", "duena"];
 
 // ══════════════════════════════════════════════════════════
 // PERMISOS POR PERFIL (2026-11-06)
@@ -190,7 +190,7 @@ const ROLES = ["vendedora", "ruedo", "empaque", "delivery", "produccion", "duena
 // ruta nueva nace cerrada y no se escapa por un olvido. Es justo el fallo que
 // se quiere evitar, y en este proyecto las listas que hay que acordarse de
 // actualizar ya han costado caro dos veces (`SUBLIMADO_COLORS_SET`).
-const TODOS_LOS_ROLES = ["vendedora", "ruedo", "empaque", "delivery", "produccion", "duena"];
+const TODOS_LOS_ROLES = ["vendedora", "ruedo", "empaque", "delivery", "produccion", "inventario", "duena"];
 
 const RUTAS_ROL = {
   // Públicas (no llegan hasta aquí, pero se listan para que se lean juntas)
@@ -206,18 +206,19 @@ const RUTAS_ROL = {
   setArreglos: ["vendedora", "ruedo", "delivery", "duena"],
 
   // Pedidos
-  produccion:       ["vendedora", "ruedo", "empaque", "duena"],   // sus pedidos / la cola
-  historial:        ["vendedora", "ruedo", "empaque", "delivery", "duena"],
-  entregas:         ["delivery", "duena"],
-  semana:           ["ruedo", "empaque", "duena"],
-  joyeria:          ["produccion", "duena"],
+  produccion:           ["vendedora", "ruedo", "empaque", "duena"],   // sus pedidos / la cola
+  historial:            ["vendedora", "ruedo", "empaque", "delivery", "duena"],
+  entregas:             ["delivery", "duena"],
+  semana:               ["ruedo", "empaque", "duena"],
+  joyeria:              ["produccion", "duena"],
+  inventarioPantalones: ["vendedora", "inventario", "duena"],
   // Qué estatus puede poner cada perfil del taller lo decide `cambiarEstado`
-  cambiarEstado:    ["ruedo", "empaque", "delivery", "produccion", "duena"],
-  marcarRuedo:      ["ruedo", "duena"],
-  registrarPedidos: ["vendedora", "duena"],
-  editarPedido:     ["vendedora", "duena"],
-  eliminarPedido:   ["vendedora", "duena"],
-  getClientes:      ["vendedora", "duena"],
+  cambiarEstado:        ["ruedo", "empaque", "delivery", "produccion", "duena"],
+  marcarRuedo:          ["ruedo", "duena"],
+  registrarPedidos:     ["vendedora", "duena"],
+  editarPedido:         ["vendedora", "duena"],
+  eliminarPedido:       ["vendedora", "duena"],
+  getClientes:          ["vendedora", "duena"],
 
   // Su propia comisión. `getComisiones` ya recorta los montos por pantalón
   // cuando quien pregunta no es la dueña.
@@ -234,7 +235,8 @@ const CONFIG_POR_ROL = {
   ruedo:      ["ceniza_arreglos"],                            // pestaña Arreglos
   empaque:    [],                                             // solo su cola
   delivery:   ["ceniza_arreglos", "ceniza_caja_delivery"],    // arreglos + su caja
-  produccion: []                                              // solo la ruta joyeria
+  produccion: [],                                             // solo la ruta joyeria
+  inventario: ["ceniza_pants_stock"]                          // stock de pantalones <= 108 cm
 };
 
 function _permisosEstrictos() { return _props().getProperty("PERMISOS_ESTRICTOS") !== "false"; }
@@ -396,8 +398,9 @@ function doGet(e) {
     else if (accion === "pagosPorVerificar") data = getPagosPorVerificar();
     else if (accion === "verificarPago")  data = verificarPago(e.parameter);
     else if (accion === "ventasPorDia")   data = getVentasPorDia(e.parameter.desde, e.parameter.hasta);
-    else if (accion === "semana")          data = getSemanaCosturera();
-    else if (accion === "inventarioTelas") data = getInventarioTelas();
+    else if (accion === "semana")               data = getSemanaCosturera();
+    else if (accion === "inventarioTelas")      data = getInventarioTelas();
+    else if (accion === "inventarioPantalones") data = getInventarioPantalones();
     else if (accion === "reiniciarQuincena") data = _quincenaFija();
     else if (accion === "finanzas")        data = getFinanzas();
     else if (accion === "guardarFinanzas") data = _conLock(() => guardarFinanzas(e.parameter));
@@ -2654,6 +2657,147 @@ function getInventarioTelas() {
     metrosPorPant:    METROS_POR_PANT,          // compatibilidad con clientes viejos
     metrosPorProducto: METROS_POR_PRODUCTO,
     pantsSinTipo:     sinTipo
+  };
+}
+
+// ─── INVENTARIO DE PANTALONES TERMINADOS (Pantalón Clásico, ruedo <= 108 cm) ─
+// Mismo principio que `getInventarioTelas()`: nada de saldos que se van
+// restando en caliente (se desincronizan con reintentos, ediciones o pedidos
+// cancelados). `disponible = cargado - vendidos` calculado en vivo.
+// Regla del taller: el stock estándar llega hasta 108 cm de largo; un ruedo
+// mayor a 108 cm entra en flujo de confección desde cero (2 días) y NO
+// descuenta de este inventario.
+const RUEDO_MAX_INVENTARIO = 108;
+
+function _clavePantalonInv(color, talla) {
+  const c = String(color || "").trim().toLowerCase();
+  const t = String(talla || "").trim().toUpperCase();
+  if (!c || !t) return "";
+  return c + "||" + t;
+}
+
+function _esPantalonClasicoInv(prod) {
+  if (_esJoya(prod)) return false;
+  const p = String(prod || "").trim().toLowerCase();
+  return p.indexOf("pareo") === -1;
+}
+
+function _parseRuedoNum(ruedo) {
+  const n = parseFloat(String(ruedo || "").replace(",", "."));
+  return isNaN(n) ? null : n;
+}
+
+function _parseFechaStock(str) {
+  const s = String(str || "").trim();
+  if (!s) return null;
+  if (/^\d{6}$/.test(s)) {
+    const yy = parseInt(s.slice(0, 2), 10);
+    const mm = parseInt(s.slice(2, 4), 10);
+    const dd = parseInt(s.slice(4, 6), 10);
+    if (mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31) return new Date(2000 + yy, mm - 1, dd);
+  }
+  return _parseFechaVE(s);
+}
+
+function getInventarioPantalones() {
+  const rawCfg = _leerConfigJSON(_configInterna(), "ceniza_pants_stock", {});
+  const stockCfg = (rawCfg && typeof rawCfg === "object" && !Array.isArray(rawCfg)) ? rawCfg : {};
+
+  const cargado  = {};
+  const desdeObj = {};
+  const desdeStr = {};
+
+  for (const k in stockCfg) {
+    if (!Object.prototype.hasOwnProperty.call(stockCfg, k)) continue;
+    const val = stockCfg[k];
+    const parts = String(k).split("||");
+    const normK = _clavePantalonInv(parts[0], parts[1]);
+    if (!normK) continue;
+
+    let qty = 0;
+    let dRaw = "";
+    if (Array.isArray(val)) {
+      qty = parseInt(val[0], 10);
+      dRaw = val[1] || "";
+    } else if (val && typeof val === "object") {
+      qty = parseInt(val.c != null ? val.c : val.cargado, 10);
+      dRaw = val.d || val.desde || "";
+    } else {
+      qty = parseInt(val, 10);
+    }
+    if (isNaN(qty)) continue;
+    const fObj = _parseFechaStock(dRaw);
+    cargado[normK] = (cargado[normK] || 0) + qty;
+    if (fObj && (!desdeObj[normK] || fObj < desdeObj[normK])) {
+      desdeObj[normK] = fObj;
+      desdeStr[normK] = Utilities.formatDate(fObj, "America/Caracas", "dd/MM/yyyy");
+    }
+  }
+
+  const hoyObj = _hoyCaracas();
+  const hoyStr = Utilities.formatDate(hoyObj, "America/Caracas", "dd/MM/yyyy");
+  const mesActual = _rangosQuincena(hoyObj).actual;
+  const vendidos = {};
+  const vendidosHoy = {};
+  let desdeCeroMes = 0;
+
+  const ws = hoja().getSheetByName("Pedidos " + mesActivo());
+  if (ws) {
+    const datos = ws.getDataRange().getDisplayValues();
+    for (let i = 1; i < datos.length; i++) {
+      const row = datos[i];
+      if (!row[1] || row[1] === "") continue;
+      if (!_esPantalonClasicoInv(row[3])) continue;
+      const estado = String(row[11] || "").trim();
+      if (estado === "Cancelado" || estado === "Arreglo") continue;
+      const fecha = _parseFechaVE(row[0]);
+      if (!fecha) continue;
+
+      const ruedoNum = _parseRuedoNum(row[5]);
+      if (ruedoNum !== null && ruedoNum > RUEDO_MAX_INVENTARIO) {
+        if (mesActual && fecha >= mesActual.desde && fecha < mesActual.hasta) {
+          desdeCeroMes++;
+        }
+        continue;   // > 108 cm: confección desde cero, no descuenta inventario
+      }
+      if (ruedoNum === null || ruedoNum <= 0) continue;
+
+      const k = _clavePantalonInv(row[4], row[6]);
+      if (!k) continue;
+
+      if (fecha.getTime() === hoyObj.getTime()) {
+        vendidosHoy[k] = (vendidosHoy[k] || 0) + 1;
+      }
+      if (cargado[k] !== undefined) {
+        const ini = desdeObj[k];
+        if (!ini || fecha >= ini) {
+          vendidos[k] = (vendidos[k] || 0) + 1;
+        }
+      }
+    }
+  }
+
+  const items = {};
+  for (const k in cargado) {
+    if (!Object.prototype.hasOwnProperty.call(cargado, k)) continue;
+    const v = vendidos[k] || 0;
+    items[k] = {
+      clave:      k,
+      cargado:    cargado[k],
+      vendidos:   v,
+      disponible: cargado[k] - v,
+      desde:      desdeStr[k] || ""
+    };
+  }
+
+  return {
+    success:      true,
+    fecha:        hoyStr,
+    ruedoMax:     RUEDO_MAX_INVENTARIO,
+    items:        items,
+    vendidosHoy:  vendidosHoy,
+    desdeCeroMes: desdeCeroMes,
+    rawStock:     stockCfg
   };
 }
 
