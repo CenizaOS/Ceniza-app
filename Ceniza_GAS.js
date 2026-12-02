@@ -7,7 +7,7 @@
 // código queda pegado en el editor pero la web app sigue sirviendo el viejo,
 // sin ningún aviso. El síntoma es siempre el mismo —"publiqué el arreglo y no
 // funciona"— y hasta ahora solo se podía diagnosticar a base de capturas.
-const VERSION_BACKEND = "2026.12.01b";
+const VERSION_BACKEND = "2026.12.01c";
 
 const SHEET_ID = "1xWtQo2E4supdMs0vpHMvMQNXxEsiCI53j399qJzV8RE";
 // La hoja y el mes activo se abren SOLO cuando una consulta los necesita.
@@ -732,15 +732,14 @@ function getEntregas(fechaParam) {
   for (let i = 1; i < datos.length; i++) {
     const row = datos[i];
     if (!row[1] || row[1] === "") continue;
-    // La vendedora agenda la fecha del taller (Ajuste de ruedo y Empaquetado ven
-    // el pedido ese mismo día); al Delivery le aparece al día siguiente (+1).
+    // Col 13 (`Fecha de entrega`) ES la fecha en que sale el Delivery (tal
+    // como se registra la venta). El taller trabaja el día previo.
     const fechaEntrega  = _normFechaVE(row[12]);
-    const fechaDelivery = fechaEntrega ? _sumarDiasVE(fechaEntrega, 1) : "";
     const fechaReg      = _normFechaVE(row[0]);
     const estado        = row[11] || "";
     if (estado === "Cancelado") continue;
 
-    const coincideFecha = (fechaDelivery === fechaBuscar) ||
+    const coincideFecha = (fechaEntrega === fechaBuscar) ||
                           (fechaEntrega === "" && estadosEntrega.includes(estado) && fechaReg === fechaBuscar);
     if (!coincideFecha) continue;
 
@@ -920,7 +919,7 @@ function registrarPedidos(p) {
       const hoyObj = _hoyCaracas();
       if (feObj && hoyObj && feObj < hoyObj) {
         return { success: false,
-                 error: "La fecha agendada (" + fechaEntrega + ") ya pasó. Corrígela antes de registrar." };
+                 error: "La fecha de entrega (" + fechaEntrega + ") ya pasó. Corrígela antes de registrar." };
       }
     }
 
@@ -1297,9 +1296,8 @@ function getPagoDelivery(desde, hasta) {
       if (!row[1] || row[1] === "") continue;
       if ((row[11] || "") !== "Entregado a cliente") continue;   // solo lo entregado
 
-      // Misma fecha que usa getEntregas: taller en col 13 → entrega al día siguiente.
-      const fechaEnt = _normFechaVE(row[12]);
-      const fecha = fechaEnt ? _sumarDiasVE(fechaEnt, 1) : _normFechaVE(row[0]);
+      // Misma fecha que usa getEntregas: Col 13 ES la fecha de entrega.
+      const fecha = _normFechaVE(row[12]) || _normFechaVE(row[0]);
       const fObj  = _parseFechaVE(fecha);
       if (!fObj || fObj < desdeObj || fObj > hastaObj) continue;
 
