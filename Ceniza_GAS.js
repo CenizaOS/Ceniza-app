@@ -7,7 +7,7 @@
 // código queda pegado en el editor pero la web app sigue sirviendo el viejo,
 // sin ningún aviso. El síntoma es siempre el mismo —"publiqué el arreglo y no
 // funciona"— y hasta ahora solo se podía diagnosticar a base de capturas.
-const VERSION_BACKEND = "2026.12.01c";
+const VERSION_BACKEND = "2026.12.02";
 
 const SHEET_ID = "1xWtQo2E4supdMs0vpHMvMQNXxEsiCI53j399qJzV8RE";
 // La hoja y el mes activo se abren SOLO cuando una consulta los necesita.
@@ -430,15 +430,15 @@ function doGet(e) {
 // Flujo del taller desde el 2026-11-28 (el antiguo Taller de costura se dividió):
 //   En producción ──(Ajuste de ruedo ✓)──► Ruedo listo
 //   Ruedo listo ──(Empaquetado)──► Empaquetado ──► Entregado a delivery
-// Cada perfil del taller solo mueve el pantalón dentro de SU tramo: Ajuste de
-// ruedo no puede tocar uno que ya está empaquetado, ni Empaquetado uno que
-// todavía no salió de ruedo. Así un toque equivocado no salta etapas.
+// Ajuste de ruedo no puede tocar un pantalón ya empaquetado ni entregado.
+// Empaquetado sí puede mover pedidos aunque Ajuste de ruedo aún no haya
+// marcado el check, para no quedar bloqueado si olvidaron marcarlo.
 const ESTADO_RUEDO_LISTO = "Ruedo listo";
 const TRAMO_TALLER = {
   ruedo:   { desde: ["En producción", "Pagado", ESTADO_RUEDO_LISTO],
              hacia: ["En producción", ESTADO_RUEDO_LISTO] },
-  empaque: { desde: [ESTADO_RUEDO_LISTO, "Empaquetado", "Entregado a delivery"],
-             hacia: [ESTADO_RUEDO_LISTO, "Empaquetado", "Entregado a delivery"] }
+  empaque: { desde: ["En producción", "Pagado", ESTADO_RUEDO_LISTO, "Empaquetado", "Entregado a delivery"],
+             hacia: ["En producción", ESTADO_RUEDO_LISTO, "Empaquetado", "Entregado a delivery"] }
 };
 
 function cambiarEstado(p, rol) {
