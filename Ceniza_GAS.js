@@ -7,7 +7,7 @@
 // código queda pegado en el editor pero la web app sigue sirviendo el viejo,
 // sin ningún aviso. El síntoma es siempre el mismo —"publiqué el arreglo y no
 // funciona"— y hasta ahora solo se podía diagnosticar a base de capturas.
-const VERSION_BACKEND = "2026.12.02";
+const VERSION_BACKEND = "2026.12.10";
 
 const SHEET_ID = "1xWtQo2E4supdMs0vpHMvMQNXxEsiCI53j399qJzV8RE";
 // La hoja y el mes activo se abren SOLO cuando una consulta los necesita.
@@ -236,7 +236,7 @@ const CONFIG_POR_ROL = {
   empaque:    [],                                             // solo su cola
   delivery:   ["ceniza_arreglos", "ceniza_caja_delivery"],    // arreglos + su caja
   produccion: [],                                             // solo la ruta joyeria
-  inventario: ["ceniza_pants_stock"]                          // stock de pantalones <= 108 cm
+  inventario: ["ceniza_pants_stock"]                          // stock de pantalones <= 120 cm
 };
 
 function _permisosEstrictos() { return _props().getProperty("PERMISOS_ESTRICTOS") !== "false"; }
@@ -2658,14 +2658,13 @@ function getInventarioTelas() {
   };
 }
 
-// ─── INVENTARIO DE PANTALONES TERMINADOS (Pantalón Clásico, ruedo <= 108 cm) ─
+// ─── INVENTARIO DE PANTALONES TERMINADOS (Pantalón Clásico, ruedo <= 120 cm) ─
 // Mismo principio que `getInventarioTelas()`: nada de saldos que se van
 // restando en caliente (se desincronizan con reintentos, ediciones o pedidos
 // cancelados). `disponible = cargado - vendidos` calculado en vivo.
-// Regla del taller: el stock estándar llega hasta 108 cm de largo; un ruedo
-// mayor a 108 cm entra en flujo de confección desde cero (2 días) y NO
-// descuenta de este inventario.
-const RUEDO_MAX_INVENTARIO = 108;
+// Regla del taller: el stock estándar llega hasta 120 cm de largo (cubre todos
+// los ruedos habituales). Solo un ruedo mayor a 120 cm quedaría fuera.
+const RUEDO_MAX_INVENTARIO = 120;
 
 function _clavePantalonInv(color, talla) {
   const c = String(color || "").trim().toLowerCase();
@@ -2756,7 +2755,7 @@ function getInventarioPantalones() {
         if (mesActual && fecha >= mesActual.desde && fecha < mesActual.hasta) {
           desdeCeroMes++;
         }
-        continue;   // > 108 cm: confección desde cero, no descuenta inventario
+        continue;   // > 120 cm: fuera del inventario estándar
       }
       if (ruedoNum === null || ruedoNum <= 0) continue;
 
