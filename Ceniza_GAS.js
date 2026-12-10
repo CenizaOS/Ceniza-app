@@ -7,7 +7,7 @@
 // código queda pegado en el editor pero la web app sigue sirviendo el viejo,
 // sin ningún aviso. El síntoma es siempre el mismo —"publiqué el arreglo y no
 // funciona"— y hasta ahora solo se podía diagnosticar a base de capturas.
-const VERSION_BACKEND = "2026.12.10";
+const VERSION_BACKEND = "2026.12.10b";
 
 const SHEET_ID = "1xWtQo2E4supdMs0vpHMvMQNXxEsiCI53j399qJzV8RE";
 // La hoja y el mes activo se abren SOLO cuando una consulta los necesita.
@@ -559,6 +559,7 @@ function getProduccion() {
       origen:         row[15] || "",
       metodoPago:     row[16] || "",
       notas:          row[17] || "",
+      notaTaller:     row[29] || "",
       cedula:         row[18] || "",
       montoEfectivo:  row[19] || "0",
       vuelto:         row[20] || "0",
@@ -835,7 +836,7 @@ function _huellaPedido(p) {
     (p.nombre || "").trim(), (p.telefono || "").trim(), (p.cedula || "").trim(),
     p.tipoEntrega || "", p.fechaEntrega || "", (p.direccion || "").trim(),
     String(p.montoDelivery || "0"), p.metodoPago || "", p.origen || "",
-    (p.notas || "").trim(), String(p.montoEfectivo || "0"), String(p.vuelto || "0"),
+    (p.notas || "").trim(), (p.notaTaller || "").trim(), String(p.montoEfectivo || "0"), String(p.vuelto || "0"),
     (p.cambioDeTalla === "true") ? "CT" : "",
     p.items || ""
   ].join("|");
@@ -964,6 +965,7 @@ function registrarPedidos(p) {
     if (!ws.getRange(1, 27).getValue()) ws.getRange(1, 27).setValue("Delivery gratis");
     if (!ws.getRange(1, 28).getValue()) ws.getRange(1, 28).setValue("Corte");
     if (!ws.getRange(1, 29).getValue()) ws.getRange(1, 29).setValue("Costura");
+    if (!ws.getRange(1, 30).getValue()) ws.getRange(1, 30).setValue("Nota taller");
 
     const colB = ws.getRange(1, 2, ws.getLastRow() || 1, 1).getValues();
     let ultimaFila = 1;
@@ -1026,7 +1028,12 @@ function registrarPedidos(p) {
         // Col 26 (Verificado) la escribe solo la duena: va vacia.
         "",
         // Col 27. Delivery gratis.
-        (p.deliveryGratis === "true") ? "true" : ""
+        (p.deliveryGratis === "true") ? "true" : "",
+        // Col 28-29. Corte y Costura (los marca Ajuste de ruedo).
+        "",
+        "",
+        // Col 30. Nota para el taller (solo la ven Ajuste de ruedo y Empaquetado).
+        (p.notaTaller || "").trim()
       ];
       ws.getRange(nextRowNum, 1, 1, fila.length).setValues([fila]);
       filas.push(nextRowNum);
@@ -1093,6 +1100,10 @@ function editarPedido(p) {
     // nueva) y la vendedora no puede cambiarlo. Se ignora aunque llegue.
     if (p.metodoPago  !== undefined) ws.getRange(fila, 17).setValue((p.metodoPago  || "").trim());
     if (p.notas       !== undefined) ws.getRange(fila, 18).setValue((p.notas       || "").trim());
+    if (p.notaTaller  !== undefined) {
+      if (!ws.getRange(1, 30).getValue()) ws.getRange(1, 30).setValue("Nota taller");
+      ws.getRange(fila, 30).setValue((p.notaTaller || "").trim());
+    }
     if (p.cedula      !== undefined) ws.getRange(fila, 19).setValue((p.cedula      || "").trim());
     if (p.montoEfectivo !== undefined) ws.getRange(fila, 20).setValue(parseFloat(p.montoEfectivo) || 0);
     if (p.vuelto        !== undefined) ws.getRange(fila, 21).setValue(parseFloat(p.vuelto)        || 0);
@@ -1167,6 +1178,7 @@ function getHistorial(responsable, fecha, desde) {
         ruedo:         row[5]  || "",
         montoProducto: row[9]  || "0",
         estado:        estado,
+        notaTaller:    row[29] || "",
       });
     }
   }
@@ -1577,7 +1589,8 @@ function getJoyeria() {
       estado:        estado,
       responsable:   normalizarResponsable(row[14]),
       // Aquí van los códigos de las piezas (brazalete 058, anillo 701…)
-      notas:         row[17] || ""
+      notas:         row[17] || "",
+      notaTaller:    row[29] || ""
     };
     if (estado === "Entregado a cliente") entregadas.push(item); else pendientes.push(item);
   }
@@ -2218,15 +2231,17 @@ function auditarCambiosTalla(desde) {
     const fechaObj = _parseFechaVE(row[0] || "");
     if (desdeObj && (!fechaObj || fechaObj < desdeObj)) continue;
     const notas    = (row[17] || "").toString();
+    const notaT    = (row[29] || "").toString();
     const marcado  = _esCambioDeTalla(row[21]);
     const estado   = (row[11] || "").toString();
     const info = { fila: i + 1, fechaRegistro: row[0] || "", cliente: row[1],
                    color: row[4] || "", talla: row[6] || "", estado: estado,
-                   responsable: normalizarResponsable(row[14]), notas: notas };
+                   responsable: normalizarResponsable(row[14]),
+                   notas: [notaT, notas].filter(Boolean).join(" · ") };
     if (marcado) { marcados.push(info); continue; }
     // Cuenta como venta si no está marcado y su estado no lo excluye ya
     const cuentaComoVenta = !["Cancelado", "Cambio", "Arreglo"].includes(estado);
-    if (/cambio/i.test(notas) && cuentaComoVenta) sospechosos.push(info);
+    if (/cambio/i.test(notas + " " + notaT) && cuentaComoVenta) sospechosos.push(info);
   }
   return { desde: desde || "(todo)", sospechosos, marcados,
            totalSospechosos: sospechosos.length, totalMarcados: marcados.length };
