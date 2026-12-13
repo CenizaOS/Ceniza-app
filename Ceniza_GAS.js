@@ -7,7 +7,7 @@
 // código queda pegado en el editor pero la web app sigue sirviendo el viejo,
 // sin ningún aviso. El síntoma es siempre el mismo —"publiqué el arreglo y no
 // funciona"— y hasta ahora solo se podía diagnosticar a base de capturas.
-const VERSION_BACKEND = "2026.12.10b";
+const VERSION_BACKEND = "2026.12.13";
 
 const SHEET_ID = "1xWtQo2E4supdMs0vpHMvMQNXxEsiCI53j399qJzV8RE";
 // La hoja y el mes activo se abren SOLO cuando una consulta los necesita.
@@ -152,6 +152,12 @@ function _leerPines() {
     if (!pines.ruedo)   pines.ruedo   = pines.costurera;
     if (!pines.empaque) pines.empaque = pines.costurera;
   }
+  // El 2026-12-13 el perfil `ruedo` (Producción - Costura) se dividió en
+  // `corte` y `costura`. Ambos heredan el PIN de `ruedo` hasta que se cambie.
+  if (pines.ruedo) {
+    if (!pines.corte)   pines.corte   = pines.ruedo;
+    if (!pines.costura) pines.costura = pines.ruedo;
+  }
   return pines;
 }
 
@@ -164,11 +170,12 @@ function _leerPines() {
 // Después, para cambiarlos se usa la app: Administración → Seguridad.
 // Los perfiles que existen. `compras` se eliminó el 2026-10-29 (no se usaba) y
 // entró `produccion`, que es quien empaqueta la joyería. El 2026-11-28
-// `costurera` (Taller de costura) se dividió en `ruedo` (Ajuste de ruedo) y
-// `empaque` (Empaquetado de pantalones).
+// `costurera` (Taller de costura) se dividió en `ruedo` y `empaque`
+// (Empaquetado de pantalones). El 2026-12-13 `ruedo` se dividió en `corte` y
+// `costura`.
 // Es la ÚNICA lista: `cambiarPin` valida contra ella, así que un perfil nuevo
 // puede recibir su PIN desde la app sin tocar código.
-const ROLES = ["vendedora", "ruedo", "empaque", "delivery", "produccion", "inventario", "duena"];
+const ROLES = ["vendedora", "corte", "costura", "empaque", "delivery", "produccion", "inventario", "duena"];
 
 // ══════════════════════════════════════════════════════════
 // PERMISOS POR PERFIL (2026-11-06)
@@ -190,7 +197,7 @@ const ROLES = ["vendedora", "ruedo", "empaque", "delivery", "produccion", "inven
 // ruta nueva nace cerrada y no se escapa por un olvido. Es justo el fallo que
 // se quiere evitar, y en este proyecto las listas que hay que acordarse de
 // actualizar ya han costado caro dos veces (`SUBLIMADO_COLORS_SET`).
-const TODOS_LOS_ROLES = ["vendedora", "ruedo", "empaque", "delivery", "produccion", "inventario", "duena"];
+const TODOS_LOS_ROLES = ["vendedora", "corte", "costura", "empaque", "delivery", "produccion", "inventario", "duena"];
 
 const RUTAS_ROL = {
   // Públicas (no llegan hasta aquí, pero se listan para que se lean juntas)
@@ -201,20 +208,20 @@ const RUTAS_ROL = {
   leerConfig:    TODOS_LOS_ROLES,
   guardarConfig: TODOS_LOS_ROLES,   // la clave se valida aparte, en guardarConfig
 
-  // Arreglos: los crea la vendedora, los repara Ajuste de ruedo y los lleva el delivery
-  getArreglos: ["vendedora", "ruedo", "delivery", "duena"],
-  setArreglos: ["vendedora", "ruedo", "delivery", "duena"],
+  // Arreglos: los crea la vendedora, los repara Corte/Costura y los lleva el delivery
+  getArreglos: ["vendedora", "corte", "costura", "delivery", "duena"],
+  setArreglos: ["vendedora", "corte", "costura", "delivery", "duena"],
 
   // Pedidos
-  produccion:           ["vendedora", "ruedo", "empaque", "duena"],   // sus pedidos / la cola
-  historial:            ["vendedora", "ruedo", "empaque", "delivery", "duena"],
+  produccion:           ["vendedora", "corte", "costura", "empaque", "duena"],   // sus pedidos / la cola
+  historial:            ["vendedora", "corte", "costura", "empaque", "delivery", "duena"],
   entregas:             ["delivery", "duena"],
-  semana:               ["ruedo", "empaque", "duena"],
+  semana:               ["corte", "costura", "empaque", "duena"],
   joyeria:              ["produccion", "duena"],
   inventarioPantalones: ["vendedora", "inventario", "duena"],
   // Qué estatus puede poner cada perfil del taller lo decide `cambiarEstado`
-  cambiarEstado:        ["ruedo", "empaque", "delivery", "produccion", "duena"],
-  marcarRuedo:          ["ruedo", "duena"],
+  cambiarEstado:        ["corte", "costura", "empaque", "delivery", "produccion", "duena"],
+  marcarRuedo:          ["corte", "costura", "duena"],
   registrarPedidos:     ["vendedora", "duena"],
   editarPedido:         ["vendedora", "duena"],
   eliminarPedido:       ["vendedora", "duena"],
@@ -232,7 +239,8 @@ const RUTAS_ROL = {
 // todas. Un perfil que no esté aquí no ve ninguna.
 const CONFIG_POR_ROL = {
   vendedora:  ["ceniza_arreglos"],                            // pestaña Recogidas
-  ruedo:      ["ceniza_arreglos"],                            // pestaña Arreglos
+  corte:      ["ceniza_arreglos"],                            // pestaña Arreglos
+  costura:    ["ceniza_arreglos"],                            // pestaña Arreglos
   empaque:    [],                                             // solo su cola
   delivery:   ["ceniza_arreglos", "ceniza_caja_delivery"],    // arreglos + su caja
   produccion: [],                                             // solo la ruta joyeria
@@ -264,10 +272,12 @@ function _clavesDeRol(rol) {
 function instalarPines() {
   _guardarPines({
     vendedora:  "",
-    ruedo:      "",
+    corte:      "",
+    costura:    "",
     empaque:    "",
     delivery:   "",
     produccion: "",
+    inventario: "",
     duena:      ""
   });
 }
@@ -435,7 +445,9 @@ function doGet(e) {
 // marcado el check, para no quedar bloqueado si olvidaron marcarlo.
 const ESTADO_RUEDO_LISTO = "Ruedo listo";
 const TRAMO_TALLER = {
-  ruedo:   { desde: ["En producción", "Pagado", ESTADO_RUEDO_LISTO],
+  corte:   { desde: ["En producción", "Pagado", ESTADO_RUEDO_LISTO],
+             hacia: ["En producción", ESTADO_RUEDO_LISTO] },
+  costura: { desde: ["En producción", "Pagado", ESTADO_RUEDO_LISTO],
              hacia: ["En producción", ESTADO_RUEDO_LISTO] },
   empaque: { desde: ["En producción", "Pagado", ESTADO_RUEDO_LISTO, "Empaquetado", "Entregado a delivery"],
              hacia: ["En producción", ESTADO_RUEDO_LISTO, "Empaquetado", "Entregado a delivery"] }
@@ -482,9 +494,15 @@ function marcarRuedo(p, rol) {
     if (paso !== "corte" && paso !== "costura") {
       return { success: false, error: "Paso inválido" };
     }
+    if (rol === "corte" && paso !== "corte") {
+      return { success: false, error: "El perfil Corte solo puede marcar Corte" };
+    }
+    if (rol === "costura" && paso !== "costura") {
+      return { success: false, error: "El perfil Costura solo puede marcar Costura" };
+    }
 
     const actual = String(ws.getRange(fila, 12).getDisplayValue() || "").trim();
-    const tramo  = TRAMO_TALLER.ruedo;
+    const tramo  = TRAMO_TALLER[rol] || TRAMO_TALLER.corte;
     if (rol && tramo && tramo.desde.indexOf(actual) === -1) {
       return { success: false, error: "Ese pantalón ya está en «" + actual + "». Actualiza la lista." };
     }
