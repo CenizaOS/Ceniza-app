@@ -7,7 +7,7 @@
 // código queda pegado en el editor pero la web app sigue sirviendo el viejo,
 // sin ningún aviso. El síntoma es siempre el mismo —"publiqué el arreglo y no
 // funciona"— y hasta ahora solo se podía diagnosticar a base de capturas.
-const VERSION_BACKEND = "2026.12.13";
+const VERSION_BACKEND = "2026.12.15";
 
 const SHEET_ID = "1xWtQo2E4supdMs0vpHMvMQNXxEsiCI53j399qJzV8RE";
 // La hoja y el mes activo se abren SOLO cuando una consulta los necesita.
@@ -558,6 +558,7 @@ function getProduccion() {
     pedidos.push({
       fila:           i + 1,
       fechaRegistro:  fechaRegStr,
+      horaRegistro:   _normHoraVE(row[30]),
       fechaEntrega:   fechaStr,
       fechaSort:      fechaStr ? fechaStr.split("/").reverse().join("") : "99999999",
       fechaRegSort:   fechaRegStr ? fechaRegStr.split("/").reverse().join("") : "00000000",
@@ -672,6 +673,31 @@ function _normFechaVE(str) {
   return s;
 }
 
+// Normaliza la hora de registro a formato "h:mm AM/PM" en Venezuela.
+// Acepta texto ("5:44 PM", "17:44", "17:44:00", "'5:44 PM") o un Date si
+// Google Sheets interpretó la celda como hora.
+function _normHoraVE(str) {
+  if (!str) return "";
+  if (Object.prototype.toString.call(str) === "[object Date]") {
+    if (isNaN(str.getTime())) return "";
+    return Utilities.formatDate(str, "America/Caracas", "h:mm a");
+  }
+  const s = String(str).replace(/^'+/, "").trim();
+  if (!s) return "";
+  const m = s.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(am|pm|a\.?\s*m\.?|p\.?\s*m\.?)?$/i);
+  if (!m) return s;
+  const h = parseInt(m[1], 10);
+  const min = m[2];
+  const suf = m[3] ? m[3].replace(/[^ap]/gi, "").toUpperCase() : "";
+  if (suf === "A" || suf === "P") {
+    const h12 = h === 0 ? 12 : (h > 12 ? h % 12 : h);
+    return h12 + ":" + min + " " + (suf === "A" ? "AM" : "PM");
+  }
+  const ampm = h >= 12 ? "PM" : "AM";
+  const h12 = h % 12 || 12;
+  return h12 + ":" + min + " " + ampm;
+}
+
 function _parseFechaVE(str) {
   if (!str) return null;
   if (Object.prototype.toString.call(str) === "[object Date]") {
@@ -718,6 +744,8 @@ function getEntregas(fechaParam) {
     const cedula = row[18] || cedulaMap[(row[1] || "").toLowerCase().trim()] || "";
     return Object.assign({
       fila:          i + 1,
+      fechaRegistro: _normFechaVE(row[0]),
+      horaRegistro:  _normHoraVE(row[30]),
       cliente:       row[1],
       telefono:      row[2]  || "",
       producto:      row[3]  || "",
@@ -984,6 +1012,7 @@ function registrarPedidos(p) {
     if (!ws.getRange(1, 28).getValue()) ws.getRange(1, 28).setValue("Corte");
     if (!ws.getRange(1, 29).getValue()) ws.getRange(1, 29).setValue("Costura");
     if (!ws.getRange(1, 30).getValue()) ws.getRange(1, 30).setValue("Nota taller");
+    if (!ws.getRange(1, 31).getValue()) ws.getRange(1, 31).setValue("Hora registro");
 
     const colB = ws.getRange(1, 2, ws.getLastRow() || 1, 1).getValues();
     let ultimaFila = 1;
@@ -992,7 +1021,9 @@ function registrarPedidos(p) {
     }
     let nextRowNum = ultimaFila + 1;
 
-    const hoy = Utilities.formatDate(new Date(), "America/Caracas", "dd/MM/yyyy");
+    const ahora = new Date();
+    const hoy   = Utilities.formatDate(ahora, "America/Caracas", "dd/MM/yyyy");
+    const hora  = Utilities.formatDate(ahora, "America/Caracas", "h:mm a");
 
     // Origen AUTOMÁTICO (regla de la dueña, 2026-11-02): lo decide el servidor
     // y la vendedora no puede cambiarlo. Si su teléfono (o su nombre, si no
@@ -1002,6 +1033,9 @@ function registrarPedidos(p) {
     const _claveNueva = _claveClienta(["", p.nombre, p.telefono]);
     const origen = _esRecurrente(_claveNueva, _parseFechaVE(hoy), _primerasCompras(_filasTodasLasHojas()))
       ? ORIGEN_RECURRENTE : ORIGEN_NUEVA;
+
+    // Guardar la hora como texto plano para que Sheets no la convierta en serial horario.
+    ws.getRange(nextRowNum, 31, items.length, 1).setNumberFormat("@");
 
     const filas = [];
     for (const item of items) {
@@ -1051,7 +1085,9 @@ function registrarPedidos(p) {
         "",
         "",
         // Col 30. Nota para el taller (solo la ven Ajuste de ruedo y Empaquetado).
-        (p.notaTaller || "").trim()
+        (p.notaTaller || "").trim(),
+        // Col 31. Hora de registro (America/Caracas, "h:mm AM/PM").
+        hora
       ];
       ws.getRange(nextRowNum, 1, 1, fila.length).setValues([fila]);
       filas.push(nextRowNum);
@@ -1075,6 +1111,7 @@ function registrarPedidos(p) {
       total:        items.length,
       cliente:      p.nombre,
       fechaPedido:  hoy,
+      horaRegistro: hora,
       fechaEntrega,
       origen
     };
@@ -1183,6 +1220,7 @@ function getHistorial(responsable, fecha, desde) {
         fila:          i + 1,
         hoja:          ws.getName(),
         fechaRegistro: fechaReg,
+        horaRegistro:  _normHoraVE(row[30]),
         fechaEntrega:  fechaEnt,
         cliente:       row[1],
         producto:      row[3]  || "",
@@ -1500,19 +1538,21 @@ function getPagosPorVerificar() {
 
       const clave = _clavePago(row);
       const p = pedidos[clave] || (pedidos[clave] = {
-        clave:      clave,
-        hoja:       ws.getName(),
-        filas:      [],
-        fecha:      _normFechaVE(row[0]),
-        cliente:    row[1],
-        telefono:   row[2]  || "",
-        metodoPago: row[16] || "",
-        referencia: String(row[COL_REFERENCIA] || "").trim(),
-        verificado: String(row[COL_VERIFICADO] || "").trim(),
-        monto:      0,
-        responsable: normalizarResponsable(row[14]),
-        pantalones: 0, piezas: 0
+        clave:        clave,
+        hoja:         ws.getName(),
+        filas:        [],
+        fecha:        _normFechaVE(row[0]),
+        horaRegistro: _normHoraVE(row[30]),
+        cliente:      row[1],
+        telefono:     row[2]  || "",
+        metodoPago:   row[16] || "",
+        referencia:   String(row[COL_REFERENCIA] || "").trim(),
+        verificado:   String(row[COL_VERIFICADO] || "").trim(),
+        monto:        0,
+        responsable:  normalizarResponsable(row[14]),
+        pantalones:   0, piezas: 0
       });
+      if (!p.horaRegistro && row[30]) p.horaRegistro = _normHoraVE(row[30]);
       p.filas.push(i + 1);
       p.monto += parseFloat(row[9]) || 0;
       // El delivery se cobra una vez por pedido, no por fila.
@@ -1597,6 +1637,7 @@ function getJoyeria() {
     const item = {
       fila:          i + 1,
       fechaRegistro: _normFechaVE(row[0]),
+      horaRegistro:  _normHoraVE(row[30]),
       fechaEntrega:  _normFechaVE(row[12]),
       cliente:       row[1],
       telefono:      row[2]  || "",
@@ -2252,7 +2293,7 @@ function auditarCambiosTalla(desde) {
     const notaT    = (row[29] || "").toString();
     const marcado  = _esCambioDeTalla(row[21]);
     const estado   = (row[11] || "").toString();
-    const info = { fila: i + 1, fechaRegistro: row[0] || "", cliente: row[1],
+    const info = { fila: i + 1, fechaRegistro: row[0] || "", horaRegistro: _normHoraVE(row[30]), cliente: row[1],
                    color: row[4] || "", talla: row[6] || "", estado: estado,
                    responsable: normalizarResponsable(row[14]),
                    notas: [notaT, notas].filter(Boolean).join(" · ") };
