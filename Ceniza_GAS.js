@@ -7,7 +7,7 @@
 // código queda pegado en el editor pero la web app sigue sirviendo el viejo,
 // sin ningún aviso. El síntoma es siempre el mismo —"publiqué el arreglo y no
 // funciona"— y hasta ahora solo se podía diagnosticar a base de capturas.
-const VERSION_BACKEND = "2026.12.17";
+const VERSION_BACKEND = "2026.12.17b";
 
 const SHEET_ID = "1xWtQo2E4supdMs0vpHMvMQNXxEsiCI53j399qJzV8RE";
 // La hoja y el mes activo se abren SOLO cuando una consulta los necesita.
@@ -509,6 +509,7 @@ function marcarRuedo(p, rol) {
 
     if (!ws.getRange(1, 28).getValue()) ws.getRange(1, 28).setValue("Corte");
     if (!ws.getRange(1, 29).getValue()) ws.getRange(1, 29).setValue("Costura");
+    if (!ws.getRange(1, 32).getValue()) ws.getRange(1, 32).setValue("Fecha corte");
 
     const vals    = ws.getRange(fila, 28, 1, 2).getDisplayValues()[0];
     let corte     = _esCambioDeTalla(vals[0]);
@@ -526,16 +527,22 @@ function marcarRuedo(p, rol) {
 
     const nuevoEstado = (corte && costura) ? ESTADO_RUEDO_LISTO : "En producción";
     ws.getRange(fila, 28, 1, 2).setValues([[corte ? "true" : "", costura ? "true" : ""]]);
+    let fechaCorte = _normFechaVE(ws.getRange(fila, 32).getDisplayValue());
+    if (paso === "corte") {
+      fechaCorte = corte ? Utilities.formatDate(new Date(), "America/Caracas", "dd/MM/yyyy") : "";
+      ws.getRange(fila, 32).setNumberFormat("@").setValue(fechaCorte);
+    }
     if (nuevoEstado !== actual) {
       ws.getRange(fila, 12).setValue(nuevoEstado);
     }
 
     return {
-      success: true,
-      fila:    fila,
-      corte:   corte   ? "true" : "",
-      costura: costura ? "true" : "",
-      estado:  nuevoEstado
+      success:    true,
+      fila:       fila,
+      corte:      corte   ? "true" : "",
+      costura:    costura ? "true" : "",
+      fechaCorte: fechaCorte,
+      estado:     nuevoEstado
     };
   } catch(err) {
     return { success: false, error: err.message };
@@ -1665,18 +1672,48 @@ function getJoyeria() {
   };
 }
 
-// ─── SEMANA COSTURERA ────────────────────────────────────────────────────────
+// ─── SEMANA COSTURERA Y CORTES DIARIOS ───────────────────────────────────────
 function getSemanaCosturera() {
   const ws = hoja().getSheetByName("Pedidos " + mesActivo());
-  if (!ws) return { semanas: [], mesActivo: mesActivo() };
+  if (!ws) return { semanas: [], cortesDiarios: [], resumenCortes: { hoy: 0, semana: 0, mes: 0, diasActivos: 0, promedio: 0 }, mesActivo: mesActivo() };
   const datos = ws.getDataRange().getDisplayValues();
   const semanas = {};
+  const cortesPorIso = {};
+  const hoyCar = _hoyCaracas();
 
   for (let i = 1; i < datos.length; i++) {
     const row = datos[i];
     if (!row[1] || row[1] === "") continue;
     const estado = (row[11] || "").trim();
     if (estado === "Cancelado" || estado === "Arreglo" || estado === "Cambio") continue;
+
+    // Cortes diarios: solo pantalones (no joyería) cuyo check de Corte esté marcado
+    // o que ya hayan avanzado a Ruedo listo / Empaquetado / Entregado.
+    if (!_esJoya(row[3])) {
+      const corteHecho = _esCambioDeTalla(row[27]) ||
+                         estado === ESTADO_RUEDO_LISTO ||
+                         estado === "Empaquetado" ||
+                         estado === "Entregado a delivery" ||
+                         estado === "Entregado a cliente";
+      if (corteHecho) {
+        let fc = _parseFechaVE(row[31]); // Col 32: Fecha corte exacta
+        if (!fc) {
+          // Histórico previo a Col 32: día hábil de taller que correspondía a su fecha de entrega
+          const fe = _parseFechaVE(row[12]);
+          if (fe) {
+            const dowF = fe.getDay();
+            const off = dowF === 0 ? -2 : (dowF === 1 ? -3 : -1);
+            fc = new Date(fe.getFullYear(), fe.getMonth(), fe.getDate() + off);
+          } else {
+            fc = _parseFechaVE(row[0]);
+          }
+        }
+        if (fc && fc <= hoyCar) {
+          const isoC = Utilities.formatDate(fc, "America/Caracas", "yyyy-MM-dd");
+          cortesPorIso[isoC] = (cortesPorIso[isoC] || 0) + 1;
+        }
+      }
+    }
 
     const fechaStr = (row[12] || "").trim();
     if (!fechaStr) continue;
@@ -1719,7 +1756,53 @@ function getSemanaCosturera() {
       };
     });
 
-  return { semanas: sorted, mesActivo: mesActivo() };
+  const hoyIso = Utilities.formatDate(hoyCar, "America/Caracas", "yyyy-MM-dd");
+  if (cortesPorIso[hoyIso] === undefined) cortesPorIso[hoyIso] = 0;
+  const lunesHoyCar = new Date(hoyCar);
+  const dowCar = hoyCar.getDay();
+  lunesHoyCar.setDate(hoyCar.getDate() + (dowCar === 0 ? -6 : 1 - dowCar));
+  const lunesCarIso = Utilities.formatDate(lunesHoyCar, "America/Caracas", "yyyy-MM-dd");
+  const mesPref = hoyIso.slice(0, 7);
+
+  let cortadosSemana = 0, cortadosMes = 0, diasActivosMes = 0;
+  Object.keys(cortesPorIso).forEach(iso => {
+    const n = cortesPorIso[iso] || 0;
+    if (iso >= lunesCarIso && iso <= hoyIso) cortadosSemana += n;
+    if (iso.indexOf(mesPref) === 0 && iso <= hoyIso) {
+      cortadosMes += n;
+      if (n > 0) diasActivosMes++;
+    }
+  });
+  const promedio = diasActivosMes > 0 ? Math.round((cortadosMes / diasActivosMes) * 10) / 10 : 0;
+  const DIAS_ES = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
+  const cortesDiarios = Object.keys(cortesPorIso)
+    .filter(iso => iso <= hoyIso && (iso === hoyIso || cortesPorIso[iso] > 0))
+    .sort((a, b) => b.localeCompare(a))
+    .slice(0, 31)
+    .map(iso => {
+      const [y, m, d] = iso.split("-").map(Number);
+      const dt = new Date(y, m - 1, d);
+      return {
+        fecha:    String(d).padStart(2, "0") + "/" + String(m).padStart(2, "0") + "/" + y,
+        fechaIso: iso,
+        dia:      DIAS_ES[dt.getDay()],
+        cortados: cortesPorIso[iso] || 0,
+        esHoy:    iso === hoyIso
+      };
+    });
+
+  return {
+    semanas: sorted,
+    cortesDiarios: cortesDiarios,
+    resumenCortes: {
+      hoy:         cortesPorIso[hoyIso] || 0,
+      semana:      cortadosSemana,
+      mes:         cortadosMes,
+      diasActivos: diasActivosMes,
+      promedio:    promedio
+    },
+    mesActivo: mesActivo()
+  };
 }
 
 // ─── ELIMINAR PEDIDO ─────────────────────────────────────────────────────────
