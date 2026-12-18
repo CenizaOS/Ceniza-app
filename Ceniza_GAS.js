@@ -7,7 +7,7 @@
 // código queda pegado en el editor pero la web app sigue sirviendo el viejo,
 // sin ningún aviso. El síntoma es siempre el mismo —"publiqué el arreglo y no
 // funciona"— y hasta ahora solo se podía diagnosticar a base de capturas.
-const VERSION_BACKEND = "2026.12.17c";
+const VERSION_BACKEND = "2026.12.18";
 
 const SHEET_ID = "1xWtQo2E4supdMs0vpHMvMQNXxEsiCI53j399qJzV8RE";
 // La hoja y el mes activo se abren SOLO cuando una consulta los necesita.
@@ -510,6 +510,7 @@ function marcarRuedo(p, rol) {
     if (!ws.getRange(1, 28).getValue()) ws.getRange(1, 28).setValue("Corte");
     if (!ws.getRange(1, 29).getValue()) ws.getRange(1, 29).setValue("Costura");
     if (!ws.getRange(1, 32).getValue()) ws.getRange(1, 32).setValue("Fecha corte");
+    if (!ws.getRange(1, 33).getValue()) ws.getRange(1, 33).setValue("Descontado corte");
 
     const vals    = ws.getRange(fila, 28, 1, 2).getDisplayValues()[0];
     let corte     = _esCambioDeTalla(vals[0]);
@@ -521,6 +522,7 @@ function marcarRuedo(p, rol) {
       costura = true;
     }
 
+    const prevCorte = corte;
     const marcado = _esCambioDeTalla(p.valor);
     if (paso === "corte") corte = marcado;
     else costura = marcado;
@@ -528,15 +530,61 @@ function marcarRuedo(p, rol) {
     const nuevoEstado = (corte && costura) ? ESTADO_RUEDO_LISTO : "En producción";
     ws.getRange(fila, 28, 1, 2).setValues([[corte ? "true" : "", costura ? "true" : ""]]);
     let fechaCorte = _normFechaVE(ws.getRange(fila, 32).getDisplayValue());
+    let cortadoStockResp, cortadoDelta = 0, cortadoClave = "", cortadoRestante = null;
+
     if (paso === "corte") {
       fechaCorte = corte ? Utilities.formatDate(new Date(), "America/Caracas", "dd/MM/yyyy") : "";
       ws.getRange(fila, 32).setNumberFormat("@").setValue(fechaCorte);
+
+      // Al marcar Corte se descuenta 1 pantalón del inventario de cortados
+      // (`ceniza_cortados_stock`) si hay stock para ese color y talla; al
+      // desmarcar se devuelve 1 solo si esta fila había descontado antes.
+      const rawStock = _leerConfigJSON(_configInterna(), "ceniza_cortados_stock", {});
+      const stockCfg = {};
+      if (rawStock && typeof rawStock === "object" && !Array.isArray(rawStock)) {
+        Object.keys(rawStock).forEach(k => {
+          const parts = String(k).split("||");
+          const nk = _clavePantalonInv(parts[0], parts[1]);
+          if (!nk) return;
+          const v = rawStock[k];
+          const n = Array.isArray(v) ? parseInt(v[0], 10) : parseInt(v, 10);
+          if (!isNaN(n) && n >= 0) stockCfg[nk] = n;
+        });
+      }
+      if (corte !== prevCorte) {
+        const itemMeta = ws.getRange(fila, 4, 1, 4).getDisplayValues()[0];
+        const prodItem = itemMeta[0] || "";
+        const claveInv = _clavePantalonInv(itemMeta[1], itemMeta[3]);
+        const prevDescontado = String(ws.getRange(fila, 33).getDisplayValue() || "").trim();
+        if (_esPantalonClasicoInv(prodItem) && claveInv) {
+          if (!prevCorte && corte) {
+            if (stockCfg[claveInv] !== undefined && stockCfg[claveInv] > 0) {
+              stockCfg[claveInv] = stockCfg[claveInv] - 1;
+              guardarConfig("ceniza_cortados_stock", JSON.stringify(stockCfg), "duena");
+              ws.getRange(fila, 33).setNumberFormat("@").setValue(claveInv);
+              cortadoDelta = -1;
+              cortadoClave = claveInv;
+              cortadoRestante = stockCfg[claveInv];
+            }
+          } else if (prevCorte && !corte && prevDescontado) {
+            const restoreKey = prevDescontado.indexOf("||") !== -1 ? prevDescontado : claveInv;
+            const actualStock = stockCfg[restoreKey] !== undefined ? stockCfg[restoreKey] : 0;
+            stockCfg[restoreKey] = actualStock + 1;
+            guardarConfig("ceniza_cortados_stock", JSON.stringify(stockCfg), "duena");
+            ws.getRange(fila, 33).setValue("");
+            cortadoDelta = 1;
+            cortadoClave = restoreKey;
+            cortadoRestante = stockCfg[restoreKey];
+          }
+        }
+      }
+      cortadoStockResp = stockCfg;
     }
     if (nuevoEstado !== actual) {
       ws.getRange(fila, 12).setValue(nuevoEstado);
     }
 
-    return {
+    const resp = {
       success:    true,
       fila:       fila,
       corte:      corte   ? "true" : "",
@@ -544,6 +592,13 @@ function marcarRuedo(p, rol) {
       fechaCorte: fechaCorte,
       estado:     nuevoEstado
     };
+    if (paso === "corte") {
+      resp.cortadosStock   = cortadoStockResp;
+      resp.cortadoDelta    = cortadoDelta;
+      resp.cortadoClave    = cortadoClave;
+      resp.cortadoRestante = cortadoRestante;
+    }
+    return resp;
   } catch(err) {
     return { success: false, error: err.message };
   }
