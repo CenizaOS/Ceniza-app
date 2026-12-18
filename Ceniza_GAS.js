@@ -7,7 +7,7 @@
 // código queda pegado en el editor pero la web app sigue sirviendo el viejo,
 // sin ningún aviso. El síntoma es siempre el mismo —"publiqué el arreglo y no
 // funciona"— y hasta ahora solo se podía diagnosticar a base de capturas.
-const VERSION_BACKEND = "2026.12.17b";
+const VERSION_BACKEND = "2026.12.17c";
 
 const SHEET_ID = "1xWtQo2E4supdMs0vpHMvMQNXxEsiCI53j399qJzV8RE";
 // La hoja y el mes activo se abren SOLO cuando una consulta los necesita.
@@ -239,7 +239,7 @@ const RUTAS_ROL = {
 // todas. Un perfil que no esté aquí no ve ninguna.
 const CONFIG_POR_ROL = {
   vendedora:  ["ceniza_arreglos"],                            // pestaña Recogidas
-  corte:      ["ceniza_arreglos", "ceniza_cortados_stock"],     // Arreglos + inventario de cortados
+  corte:      ["ceniza_arreglos", "ceniza_cortados_stock", "ceniza_cortados_diario"], // Arreglos + inv. cortados
   costura:    ["ceniza_arreglos"],                            // pestaña Arreglos
   empaque:    [],                                             // solo su cola
   delivery:   ["ceniza_arreglos", "ceniza_caja_delivery"],    // arreglos + su caja
@@ -1757,47 +1757,98 @@ function getSemanaCosturera() {
     });
 
   const hoyIso = Utilities.formatDate(hoyCar, "America/Caracas", "yyyy-MM-dd");
-  if (cortesPorIso[hoyIso] === undefined) cortesPorIso[hoyIso] = 0;
+
+  // Cruzar cortes añadidos para inventario (`ceniza_cortados_diario`, formato { 'yyyy-MM': [n|null, ...] })
+  const invDiarioCfg = _leerConfigJSON(_configInterna(), "ceniza_cortados_diario", {});
+  const invPorIso = {};
+  if (invDiarioCfg && typeof invDiarioCfg === "object" && !Array.isArray(invDiarioCfg)) {
+    Object.keys(invDiarioCfg).forEach(k => {
+      const val = invDiarioCfg[k];
+      if (Array.isArray(val) && /^\d{4}-\d{2}$/.test(k)) {
+        for (let idx = 0; idx < val.length; idx++) {
+          const n = parseInt(val[idx], 10);
+          if (!isNaN(n) && n > 0) {
+            const iso = k + "-" + String(idx + 1).padStart(2, "0");
+            if (iso <= hoyIso) invPorIso[iso] = (invPorIso[iso] || 0) + n;
+          }
+        }
+      } else if (/^\d{4}-\d{2}-\d{2}$/.test(k) && k <= hoyIso) {
+        const n = parseInt(val, 10);
+        if (!isNaN(n) && n > 0) invPorIso[k] = (invPorIso[k] || 0) + n;
+      }
+    });
+  }
+
+  const todasFechasSet = {};
+  todasFechasSet[hoyIso] = true;
+  Object.keys(cortesPorIso).forEach(iso => { if (iso <= hoyIso) todasFechasSet[iso] = true; });
+  Object.keys(invPorIso).forEach(iso => { if (iso <= hoyIso) todasFechasSet[iso] = true; });
+
   const lunesHoyCar = new Date(hoyCar);
   const dowCar = hoyCar.getDay();
   lunesHoyCar.setDate(hoyCar.getDate() + (dowCar === 0 ? -6 : 1 - dowCar));
   const lunesCarIso = Utilities.formatDate(lunesHoyCar, "America/Caracas", "yyyy-MM-dd");
   const mesPref = hoyIso.slice(0, 7);
 
-  let cortadosSemana = 0, cortadosMes = 0, diasActivosMes = 0;
-  Object.keys(cortesPorIso).forEach(iso => {
-    const n = cortesPorIso[iso] || 0;
-    if (iso >= lunesCarIso && iso <= hoyIso) cortadosSemana += n;
+  let cortadosSemana = 0, semanaCola = 0, semanaInv = 0;
+  let cortadosMes = 0, mesCola = 0, mesInv = 0, diasActivosMes = 0;
+  Object.keys(todasFechasSet).forEach(iso => {
+    const c = cortesPorIso[iso] || 0;
+    const inv = invPorIso[iso] || 0;
+    const n = c + inv;
+    if (iso >= lunesCarIso && iso <= hoyIso) {
+      cortadosSemana += n;
+      semanaCola += c;
+      semanaInv += inv;
+    }
     if (iso.indexOf(mesPref) === 0 && iso <= hoyIso) {
       cortadosMes += n;
+      mesCola += c;
+      mesInv += inv;
       if (n > 0) diasActivosMes++;
     }
   });
   const promedio = diasActivosMes > 0 ? Math.round((cortadosMes / diasActivosMes) * 10) / 10 : 0;
   const DIAS_ES = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
-  const cortesDiarios = Object.keys(cortesPorIso)
-    .filter(iso => iso <= hoyIso && (iso === hoyIso || cortesPorIso[iso] > 0))
+  const cortesDiarios = Object.keys(todasFechasSet)
+    .filter(iso => {
+      const tot = (cortesPorIso[iso] || 0) + (invPorIso[iso] || 0);
+      return iso <= hoyIso && (iso === hoyIso || tot > 0);
+    })
     .sort((a, b) => b.localeCompare(a))
     .slice(0, 31)
     .map(iso => {
       const [y, m, d] = iso.split("-").map(Number);
       const dt = new Date(y, m - 1, d);
+      const cola = cortesPorIso[iso] || 0;
+      const inventario = invPorIso[iso] || 0;
       return {
-        fecha:    String(d).padStart(2, "0") + "/" + String(m).padStart(2, "0") + "/" + y,
-        fechaIso: iso,
-        dia:      DIAS_ES[dt.getDay()],
-        cortados: cortesPorIso[iso] || 0,
-        esHoy:    iso === hoyIso
+        fecha:      String(d).padStart(2, "0") + "/" + String(m).padStart(2, "0") + "/" + y,
+        fechaIso:   iso,
+        dia:        DIAS_ES[dt.getDay()],
+        cortados:   cola + inventario,
+        cola:       cola,
+        inventario: inventario,
+        esHoy:      iso === hoyIso
       };
     });
+
+  const hoyCola = cortesPorIso[hoyIso] || 0;
+  const hoyInv  = invPorIso[hoyIso] || 0;
 
   return {
     semanas: sorted,
     cortesDiarios: cortesDiarios,
     resumenCortes: {
-      hoy:         cortesPorIso[hoyIso] || 0,
+      hoy:         hoyCola + hoyInv,
+      hoyCola:     hoyCola,
+      hoyInv:      hoyInv,
       semana:      cortadosSemana,
+      semanaCola:  semanaCola,
+      semanaInv:   semanaInv,
       mes:         cortadosMes,
+      mesCola:     mesCola,
+      mesInv:      mesInv,
       diasActivos: diasActivosMes,
       promedio:    promedio
     },
