@@ -7,7 +7,7 @@
 // código queda pegado en el editor pero la web app sigue sirviendo el viejo,
 // sin ningún aviso. El síntoma es siempre el mismo —"publiqué el arreglo y no
 // funciona"— y hasta ahora solo se podía diagnosticar a base de capturas.
-const VERSION_BACKEND = "2026.12.18";
+const VERSION_BACKEND = "2026.12.21";
 
 const SHEET_ID = "1xWtQo2E4supdMs0vpHMvMQNXxEsiCI53j399qJzV8RE";
 // La hoja y el mes activo se abren SOLO cuando una consulta los necesita.
@@ -208,9 +208,9 @@ const RUTAS_ROL = {
   leerConfig:    TODOS_LOS_ROLES,
   guardarConfig: TODOS_LOS_ROLES,   // la clave se valida aparte, en guardarConfig
 
-  // Arreglos: los crea la vendedora, los repara Corte/Costura y los lleva el delivery
-  getArreglos: ["vendedora", "corte", "costura", "delivery", "duena"],
-  setArreglos: ["vendedora", "corte", "costura", "delivery", "duena"],
+  // Arreglos: los crea la vendedora, los repara Corte/Costura, los controla Empaque y los lleva el delivery
+  getArreglos: ["vendedora", "corte", "costura", "empaque", "delivery", "duena"],
+  setArreglos: ["vendedora", "corte", "costura", "empaque", "delivery", "duena"],
 
   // Pedidos
   produccion:           ["vendedora", "corte", "costura", "empaque", "duena"],   // sus pedidos / la cola
@@ -241,7 +241,7 @@ const CONFIG_POR_ROL = {
   vendedora:  ["ceniza_arreglos"],                            // pestaña Recogidas
   corte:      ["ceniza_arreglos", "ceniza_cortados_stock", "ceniza_cortados_diario"], // Arreglos + inv. cortados
   costura:    ["ceniza_arreglos"],                            // pestaña Arreglos
-  empaque:    [],                                             // solo su cola
+  empaque:    ["ceniza_arreglos"],                            // arreglos + su cola
   delivery:   ["ceniza_arreglos", "ceniza_caja_delivery"],    // arreglos + su caja
   produccion: [],                                             // solo la ruta joyeria
   inventario: ["ceniza_pants_stock"]                          // stock de pantalones <= 120 cm
