@@ -7,7 +7,7 @@
 // código queda pegado en el editor pero la web app sigue sirviendo el viejo,
 // sin ningún aviso. El síntoma es siempre el mismo —"publiqué el arreglo y no
 // funciona"— y hasta ahora solo se podía diagnosticar a base de capturas.
-const VERSION_BACKEND = "2026.12.21";
+const VERSION_BACKEND = "2026.12.22";
 
 const SHEET_ID = "1xWtQo2E4supdMs0vpHMvMQNXxEsiCI53j399qJzV8RE";
 // La hoja y el mes activo se abren SOLO cuando una consulta los necesita.
@@ -1406,6 +1406,228 @@ function limpiarResponsable(p) {
 const TARIFA_FIJA_DIA = 10;
 const TIPO_DOMICILIO  = "Delivery";
 
+// Limpia el texto de una nota para extraer montos en USD sin confundir
+// teléfonos, fechas, horas, direcciones, códigos o bolívares.
+function _limpiarNotaParaMontos(texto) {
+  let s = String(texto || "").toLowerCase()
+    .normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+  // Quitar bolívares (ej. "1500 bs", "bs 1.500,00", "1500 bolivares")
+  s = s.replace(/(?:\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)\s*(?:bs\.?f?|bolivares?|bolivar)\b/g, " ");
+  s = s.replace(/\b(?:bs\.?f?|bolivares?|bolivar)\s*:?\s*(?:\d{1,3}(?:[.,]\d{3})+|\d+(?:[.,]\d+)?)/g, " ");
+  // Quitar fechas y horas
+  s = s.replace(/\b\d{1,2}[\/\-]\d{1,2}(?:[\/\-]\d{2,4})?\b/g, " ");
+  s = s.replace(/\b\d{1,2}:\d{2}(?:\s*(?:am|pm))?\b/g, " ");
+  s = s.replace(/\b\d{1,2}\s*(?:am|pm|hrs?)\b/g, " ");
+  // Quitar teléfonos y números largos (>= 6 dígitos)
+  s = s.replace(/(?:\+?58)?0?4(?:12|14|16|24|26|15)[\s\-]?\d{3}[\s\-]?\d{4}/g, " ");
+  s = s.replace(/\b\d{6,}\b/g, " ");
+  // Quitar códigos con cero a la izquierda (ej. "058" en joyería) sin tocar "0.50"
+  s = s.replace(/\b0\d+\b(?![.,]\d)/g, " ");
+  // Quitar referencias y números de dirección/casa/apto/talla
+  s = s.replace(/\b(?:ref(?:erencia)?\.?|casa|apto|apartamento|piso|torre|bloque|edif(?:icio)?|calle|av(?:enida)?|mz|manzana|lote|talla|ruedo)\s*(?:nro\.?|num\.?|no\.?|#|:)?\s*\d+[a-z]?\b/g, " ");
+  s = s.replace(/[()]/g, " ");
+  return s.replace(/\s+/g, " ").trim();
+}
+
+function _parsearNumNota(numStr) {
+  if (!numStr) return NaN;
+  const v = parseFloat(String(numStr).replace(",", "."));
+  return isNaN(v) ? NaN : v;
+}
+
+// Extrae de la nota del delivery: efectivo explícito, monto pagado por vía
+// digital (transferencia/pago móvil/zelle/binance/paypal), billete con que
+// paga, vuelto indicado, y si se indica que ya pagó todo por fuera.
+function _parsearNotaEfectivo(texto) {
+  const res = {
+    efectivoNota: null,
+    digitalNota:  null,
+    pagaConNota:  null,
+    vueltoNota:   null,
+    todoDigital:  false
+  };
+  if (!texto || !String(texto).trim()) return res;
+  const s = _limpiarNotaParaMontos(texto);
+  if (!s) return res;
+
+  if (/\b(?:ya\s+)?(?:pago|cancelo)\s+(?:todo|completo|total)\b/.test(s) ||
+      /\btodo\s+(?:por\s+|en\s+)?(?:transferencia|transf\.?|pago\s*movil|pagomovil|pm|zelle|binance|paypal)\b/.test(s) ||
+      (/\bno\s+(?:se\s+le\s+)?cobrar(?:\s+nada)?\b/.test(s) && !/\bno\s+(?:se\s+le\s+)?cobrar\s+(?:el\s+)?delivery\b/.test(s))) {
+    res.todoDigital = true;
+  }
+
+  const recoger = (re, filtro) => {
+    const hits = [];
+    let m;
+    while ((m = re.exec(s)) !== null) {
+      const val = _parsearNumNota(m[1]);
+      if (isNaN(val) || val <= 0) continue;
+      if (filtro && !filtro(m, s)) continue;
+      hits.push({ start: m.index, end: m.index + m[0].length, val });
+    }
+    return hits;
+  };
+  const sumarSinSolape = (listas) => {
+    const todos = [];
+    listas.forEach(arr => arr.forEach(h => todos.push(h)));
+    if (!todos.length) return null;
+    todos.sort((a, b) => a.start - b.start || (b.end - b.start) - (a.end - a.start));
+    let suma = 0, prevEnd = -1, conto = false;
+    todos.forEach(h => {
+      if (h.start < prevEnd) return;
+      suma += h.val;
+      prevEnd = h.end;
+      conto = true;
+    });
+    return conto ? Math.round(suma * 100) / 100 : null;
+  };
+
+  // Billete con que paga el cliente
+  const pagaConHits = recoger(
+    /\b(?:paga|pagara|cancela|entrega|da)\s+con\s+(?:un\s+)?(?:billete\s+de\s+)?(?:usd|\$)?\s*(\d{1,4}(?:[.,]\d{1,2})?)\b/g
+  ).concat(recoger(
+    /\bvuelto\s+de\s+(?:un\s+)?billete\s+de\s+(?:usd|\$)?\s*(\d{1,4}(?:[.,]\d{1,2})?)\b/g
+  ));
+  if (pagaConHits.length) res.pagaConNota = pagaConHits[pagaConHits.length - 1].val;
+
+  // Vuelto a entregar
+  const vueltoHits = recoger(
+    /\b(?:vuelto\s+(?:de|es|son|:)?|dar(?:le)?\s+(?:de\s+)?vuelto(?:\s+de)?|llevar(?:le)?\s+(?:de\s+)?vuelto(?:\s+de)?|necesita\s+vuelto(?:\s+de)?)\s*(?:usd|\$)?\s*(\d{1,4}(?:[.,]\d{1,2})?)\b/g,
+    (m, txt) => !/^vuelto\s+de\s+(?:un\s+)?billete\b/.test(txt.slice(m.index))
+  ).concat(recoger(
+    /(?:usd|\$)?\s*(\d{1,4}(?:[.,]\d{1,2})?)\s*(?:usd|\$|dolares?|dolar)?\s+de\s+vuelto\b/g
+  ));
+  if (vueltoHits.length) res.vueltoNota = vueltoHits[vueltoHits.length - 1].val;
+
+  // Montos explicitly indicados en efectivo
+  const efHitsA = recoger(
+    /(?:usd|\$)?\s*(\d{1,4}(?:[.,]\d{1,2})?)\s*(?:usd|\$|dolares?|dolar)?\s*(?:en\s+|por\s+|de\s+)?(?:efectivo|efec\.?|cash)\b/g,
+    (m, txt) => {
+      const pre = txt.slice(Math.max(0, m.index - 22), m.index);
+      return !/\b(?:con|billete\s+de)\s*$/.test(pre);
+    }
+  );
+  const efHitsB = recoger(
+    /\b(?:efectivo|efec\.?|cash)\s*(?:es|son|de|por|:)?\s*(?:usd|\$)?\s*(\d{1,4}(?:[.,]\d{1,2})?)\b/g
+  );
+  const efHitsC = recoger(
+    /\b(?:solo\s+)?(?:cobrar(?:le)?|debe|resta(?:n)?)\s*(?:solo\s+)?(?:usd|\$)?\s*(\d{1,4}(?:[.,]\d{1,2})?)\b/g,
+    (m, txt) => {
+      const pre = txt.slice(Math.max(0, m.index - 6), m.index);
+      return !/\bno\s+$/.test(pre);
+    }
+  );
+  const efHitsD = recoger(
+    /\bdelivery\s+(?:en\s+)?efectivo\s*(?:de|es|:|\()?\s*(?:usd|\$)?\s*(\d{1,4}(?:[.,]\d{1,2})?)\b/g
+  );
+  res.efectivoNota = sumarSinSolape([efHitsA, efHitsB, efHitsC, efHitsD]);
+
+  // Montos pagados por transferencia / pago móvil / zelle / binance / paypal
+  const digHitsA = recoger(
+    /(?:usd|\$)?\s*(\d{1,4}(?:[.,]\d{1,2})?)\s*(?:usd|\$|dolares?|dolar)?\s*(?:en\s+|por\s+|de\s+|via\s+|con\s+)?(?:transferencia|transf\.?|pago\s*movil|pagomovil|pm|zelle|binance|paypal)\b/g
+  );
+  const digHitsB = recoger(
+    /\b(?:transferencia|transf\.?|pago\s*movil|pagomovil|pm|zelle|binance|paypal)\s*(?:es|son|de|por|:)?\s*(?:usd|\$)?\s*(\d{1,4}(?:[.,]\d{1,2})?)\b/g
+  );
+  const digHitsC = recoger(
+    /\b(?:transfirio|abono|adelanto|ya\s+pago)\s*(?:de|por|:)?\s*(?:usd|\$)?\s*(\d{1,4}(?:[.,]\d{1,2})?)\b/g,
+    (m, txt) => {
+      const suf = txt.slice(m.index + m[0].length, m.index + m[0].length + 28);
+      return !/^\s*(?:usd|\$|dolares?|dolar)?\s*(?:en\s+)?(?:efectivo|efec\.?|cash)\b/.test(suf);
+    }
+  );
+  res.digitalNota = sumarSinSolape([digHitsA, digHitsB, digHitsC]);
+
+  return res;
+}
+
+// Calcula el efectivo neto que realmente recibe el delivery por un pedido.
+// Considera: método (Efectivo / Mixto / Digital), columnas montoEfectivo y
+// vuelto, y el contexto escrito en notas (vuelto, abono por transferencia, etc.).
+function _calcularEfectivoOrden(o) {
+  const total         = Math.max(0, Math.round((parseFloat(o.total) || 0) * 100) / 100);
+  const metodo        = String(o.metodoPago || "").trim();
+  const esMixto       = /mixto/i.test(metodo);
+  const esEfPuro      = !esMixto && /efectivo/i.test(metodo);
+  const esDigitalPuro = !esMixto && !esEfPuro;
+
+  const efCol = Math.max(0, parseFloat(o.montoEfectivo) || 0);
+  const vuCol = Math.max(0, parseFloat(o.vuelto) || 0);
+  const nota  = _parsearNotaEfectivo(o.notas);
+
+  let ef = 0, vu = 0;
+  if (efCol > 0 && vuCol > 0) {
+    ef = efCol;
+    vu = vuCol;
+  } else if (efCol === 0 && nota.pagaConNota !== null && nota.vueltoNota !== null) {
+    ef = nota.pagaConNota;
+    vu = nota.vueltoNota;
+  } else if (efCol > 0 && vuCol === 0 && nota.pagaConNota !== null && nota.vueltoNota !== null && efCol < total) {
+    // Ej. montoEfectivo = 30 (la parte en efectivo), nota dice "paga con 50, vuelto 20"
+    ef = nota.pagaConNota;
+    vu = nota.vueltoNota;
+  } else {
+    ef = efCol > 0 ? efCol : (nota.pagaConNota !== null ? nota.pagaConNota : 0);
+    vu = vuCol > 0 ? vuCol : (nota.vueltoNota !== null ? nota.vueltoNota : 0);
+  }
+  // Si alguien escribió "vuelto de 50" refiriéndose al billete de $50 (ef === vu)
+  if (ef > 0 && vu === ef && total < ef) vu = 0;
+
+  let efectivo = 0;
+
+  if (nota.todoDigital && nota.efectivoNota === null && efCol === 0) {
+    efectivo = 0;
+  } else if (esDigitalPuro) {
+    if (ef > 0 && vu > 0) {
+      efectivo = Math.max(0, ef - vu);
+    } else if (nota.efectivoNota !== null) {
+      efectivo = nota.efectivoNota;
+    } else if (ef > 0) {
+      efectivo = total > 0 ? Math.min(total, ef) : ef;
+    } else {
+      efectivo = 0;
+    }
+  } else if (esMixto) {
+    if (ef > 0 && vu > 0) {
+      efectivo = Math.max(0, ef - vu);
+    } else if (ef > 0) {
+      if (ef <= total || total === 0) {
+        efectivo = ef;
+      } else if (nota.efectivoNota !== null) {
+        efectivo = nota.efectivoNota;
+      } else if (nota.digitalNota !== null) {
+        efectivo = Math.max(0, total - nota.digitalNota);
+      } else {
+        efectivo = total;
+      }
+    } else if (nota.efectivoNota !== null) {
+      efectivo = nota.efectivoNota;
+    } else if (nota.digitalNota !== null) {
+      efectivo = Math.max(0, total - nota.digitalNota);
+    } else {
+      efectivo = total;
+    }
+  } else {
+    if (ef > 0 && vu > 0) {
+      efectivo = Math.max(0, ef - vu);
+    } else if (nota.efectivoNota !== null) {
+      efectivo = nota.efectivoNota;
+    } else if (nota.digitalNota !== null) {
+      efectivo = Math.max(0, total - nota.digitalNota);
+    } else if (ef > 0 && ef < total) {
+      efectivo = ef;
+    } else {
+      efectivo = total;
+    }
+  }
+
+  return {
+    efectivo:   Math.round(Math.max(0, efectivo) * 100) / 100,
+    efRecibido: Math.round(ef * 100) / 100,
+    vuelto:     Math.round(vu * 100) / 100
+  };
+}
+
 function getPagoDelivery(desde, hasta) {
   const desdeObj = desde ? _parseFechaVE(String(desde).trim()) : null;
   const hastaObj = hasta ? _parseFechaVE(String(hasta).trim()) : null;
@@ -1415,7 +1637,7 @@ function getPagoDelivery(desde, hasta) {
   // pero el recorrido no tiene por qué ser ilimitado.
   if ((hastaObj - desdeObj) / 86400000 > 93) return { error: "El rango no puede pasar de 93 días" };
 
-  // grupos[fecha][clave de cliente] = { montoDelivery, productos, tipo, efectivo }
+  // grupos[fecha][clave de cliente] = { cliente, tipo, montoDelivery, gratis, ordenes }
   const grupos = {};
   const hojasP = hoja().getSheets().filter(h => h.getName().indexOf("Pedidos ") === 0);
 
@@ -1434,25 +1656,39 @@ function getPagoDelivery(desde, hasta) {
       const clave = _claveClienta(row) || String(row[1] || "").trim().toLowerCase();
       if (!grupos[fecha]) grupos[fecha] = {};
       const g = grupos[fecha][clave] || (grupos[fecha][clave] = {
-        tipo: "", montoDelivery: 0, productos: 0, efectivo: false, gratis: false
+        cliente: String(row[1] || "").trim(),
+        tipo: "", montoDelivery: 0, gratis: false, ordenes: {}
       });
 
-      // El tipo y el método de pago son del pedido, iguales en todas sus filas.
+      // El tipo es del pedido; si el cliente tiene dos pedidos el mismo día
+      // y los dos traen monto de delivery, se paga el mayor UNA vez.
       if (!g.tipo) g.tipo = (row[7] || "").trim();
-      // Si el cliente tiene dos pedidos el mismo día y los dos traen monto de
-      // delivery, se paga el mayor UNA vez: es un solo viaje.
-      g.montoDelivery = Math.max(g.montoDelivery, parseFloat(row[10]) || 0);
-      g.productos    += parseFloat(row[9]) || 0;
-      if (String(row[16] || "").toLowerCase().indexOf("efectivo") >= 0) g.efectivo = true;
+      const mDeliv = parseFloat(row[10]) || 0;
+      g.montoDelivery = Math.max(g.montoDelivery, mDeliv);
       // Delivery regalado (2+ pantalones): la clienta no lo paga, pero el
       // repartidor SI cobra su parte. La diferencia la cubre la duena.
       if (_esCambioDeTalla(row[COL_GRATIS])) g.gratis = true;
+
+      // Agrupar filas del mismo pedido para no duplicar montoEfectivo/vuelto/notas
+      // ni mezclar un pedido en efectivo con otro pagado por transferencia.
+      const metodo   = (row[16] || "").trim();
+      const notas    = (row[17] || "").trim();
+      const efCol    = parseFloat(row[19]) || 0;
+      const vuCol    = parseFloat(row[20]) || 0;
+      const ordenKey = [_normFechaVE(row[0]), metodo.toLowerCase(), notas, String(efCol), String(vuCol)].join("|");
+      const o = g.ordenes[ordenKey] || (g.ordenes[ordenKey] = {
+        metodoPago: metodo, notas: notas, efCol: efCol, vuCol: vuCol,
+        montoDelivery: 0, productos: 0
+      });
+      o.montoDelivery = Math.max(o.montoDelivery, mDeliv);
+      o.productos    += parseFloat(row[9]) || 0;
     }
   }
 
   const dias = {};
   Object.keys(grupos).forEach(function (fecha) {
     let domicilios = 0, montoDomicilios = 0, otros = 0, efectivo = 0, gratis = 0, montoGratis = 0;
+    const detalle = [];
     Object.keys(grupos[fecha]).forEach(function (clave) {
       const g = grupos[fecha][clave];
       if (g.tipo === TIPO_DOMICILIO) {
@@ -1463,7 +1699,34 @@ function getPagoDelivery(desde, hasta) {
       } else {
         otros++;   // retiro personal, MRW, ZOOM: van en la tarifa fija
       }
-      if (g.efectivo) efectivo += g.productos + (g.gratis ? 0 : g.montoDelivery);
+
+      const ordenes = Object.keys(g.ordenes).map(function (k) { return g.ordenes[k]; });
+      const delivCobrar = g.gratis ? 0 : g.montoDelivery;
+      let idxDeliv = -1;
+      if (delivCobrar > 0) {
+        idxDeliv = ordenes.findIndex(function (o) { return o.montoDelivery > 0 && /efectivo|mixto/i.test(o.metodoPago); });
+        if (idxDeliv < 0) idxDeliv = ordenes.findIndex(function (o) { return o.montoDelivery > 0; });
+        if (idxDeliv < 0) idxDeliv = 0;
+      }
+      ordenes.forEach(function (o, idx) {
+        const oTotal = Math.round((o.productos + (idx === idxDeliv ? delivCobrar : 0)) * 100) / 100;
+        const calc   = _calcularEfectivoOrden({
+          total: oTotal, metodoPago: o.metodoPago,
+          montoEfectivo: o.efCol, vuelto: o.vuCol, notas: o.notas
+        });
+        efectivo += calc.efectivo;
+        if (calc.efectivo > 0 || /efectivo|mixto/i.test(o.metodoPago) || calc.efRecibido > 0 || calc.vuelto > 0) {
+          detalle.push({
+            cliente:    g.cliente,
+            total:      oTotal,
+            efectivo:   calc.efectivo,
+            metodo:     o.metodoPago,
+            efRecibido: calc.efRecibido,
+            vuelto:     calc.vuelto,
+            nota:       o.notas
+          });
+        }
+      });
     });
     const fijo = otros > 0 ? TARIFA_FIJA_DIA : 0;
     dias[fecha] = {
@@ -1474,7 +1737,8 @@ function getPagoDelivery(desde, hasta) {
       total:           Math.round((montoDomicilios + fijo) * 100) / 100,
       efectivo:        Math.round(efectivo * 100) / 100,
       gratis:          gratis,
-      montoGratis:     Math.round(montoGratis * 100) / 100
+      montoGratis:     Math.round(montoGratis * 100) / 100,
+      detalle:         detalle
     };
   });
 
