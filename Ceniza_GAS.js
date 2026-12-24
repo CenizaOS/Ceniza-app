@@ -7,7 +7,7 @@
 // código queda pegado en el editor pero la web app sigue sirviendo el viejo,
 // sin ningún aviso. El síntoma es siempre el mismo —"publiqué el arreglo y no
 // funciona"— y hasta ahora solo se podía diagnosticar a base de capturas.
-const VERSION_BACKEND = "2026.12.22";
+const VERSION_BACKEND = "2026.12.24";
 
 const SHEET_ID = "1xWtQo2E4supdMs0vpHMvMQNXxEsiCI53j399qJzV8RE";
 // La hoja y el mes activo se abren SOLO cuando una consulta los necesita.
@@ -479,11 +479,13 @@ function cambiarEstado(p, rol) {
 }
 
 // ─── MARCAR CORTE / COSTURA (Ajuste de ruedo, 2026-11-30) ────────────────────
-// Cada pantalón tiene dos checks independientes en Ajuste de ruedo:
-//   col 28 ("Corte") y col 29 ("Costura").
-// Al marcar ambos, el estado del pedido pasa automáticamente a "Ruedo listo"
+// Cada pantalón tiene checks independientes en taller:
+//   col 28 ("Corte"), col 29 ("Costura") y col 34 ("Corte recibido").
+// Al marcar Corte y Costura, el estado del pedido pasa automáticamente a "Ruedo listo"
 // para que aparezca en Control y empaquetado. Si alguno se desmarca (mientras
 // Empaquetado no lo haya tomado aún), vuelve a "En producción".
+// "Corte recibido" (col 34) lo marca Costura para indicar que recibió los
+// pantalones cortados aunque aún no se hayan cosido; no altera el estado.
 function marcarRuedo(p, rol) {
   try {
     const ws = hoja().getSheetByName("Pedidos " + mesActivo());
@@ -491,14 +493,14 @@ function marcarRuedo(p, rol) {
     const fila = parseInt(p.fila, 10);
     if (!fila || fila < 2) return { success: false, error: "Fila inválida" };
     const paso = String(p.paso || "").trim().toLowerCase();
-    if (paso !== "corte" && paso !== "costura") {
+    if (paso !== "corte" && paso !== "costura" && paso !== "corte_recibido") {
       return { success: false, error: "Paso inválido" };
     }
     if (rol === "corte" && paso !== "corte") {
       return { success: false, error: "El perfil Corte solo puede marcar Corte" };
     }
-    if (rol === "costura" && paso !== "costura") {
-      return { success: false, error: "El perfil Costura solo puede marcar Costura" };
+    if (rol === "costura" && paso !== "costura" && paso !== "corte_recibido") {
+      return { success: false, error: "El perfil Costura solo puede marcar Corte recibido o Costura" };
     }
 
     const actual = String(ws.getRange(fila, 12).getDisplayValue() || "").trim();
@@ -511,10 +513,12 @@ function marcarRuedo(p, rol) {
     if (!ws.getRange(1, 29).getValue()) ws.getRange(1, 29).setValue("Costura");
     if (!ws.getRange(1, 32).getValue()) ws.getRange(1, 32).setValue("Fecha corte");
     if (!ws.getRange(1, 33).getValue()) ws.getRange(1, 33).setValue("Descontado corte");
+    if (!ws.getRange(1, 34).getValue()) ws.getRange(1, 34).setValue("Corte recibido");
 
     const vals    = ws.getRange(fila, 28, 1, 2).getDisplayValues()[0];
-    let corte     = _esCambioDeTalla(vals[0]);
-    let costura   = _esCambioDeTalla(vals[1]);
+    let corte         = _esCambioDeTalla(vals[0]);
+    let costura       = _esCambioDeTalla(vals[1]);
+    let corteRecibido = _esCambioDeTalla(ws.getRange(fila, 34).getDisplayValue());
     // Pedidos marcados como "Ruedo listo" antes de existir los dos checks:
     // se asumen ambos pasos hechos para que al desmarcar uno el otro siga activo.
     if (actual === ESTADO_RUEDO_LISTO && !corte && !costura) {
@@ -525,10 +529,17 @@ function marcarRuedo(p, rol) {
     const prevCorte = corte;
     const marcado = _esCambioDeTalla(p.valor);
     if (paso === "corte") corte = marcado;
+    else if (paso === "corte_recibido") corteRecibido = marcado;
     else costura = marcado;
 
-    const nuevoEstado = (corte && costura) ? ESTADO_RUEDO_LISTO : "En producción";
-    ws.getRange(fila, 28, 1, 2).setValues([[corte ? "true" : "", costura ? "true" : ""]]);
+    const nuevoEstado = paso === "corte_recibido"
+      ? actual
+      : ((corte && costura) ? ESTADO_RUEDO_LISTO : "En producción");
+    if (paso === "corte_recibido") {
+      ws.getRange(fila, 34).setValue(corteRecibido ? "true" : "");
+    } else {
+      ws.getRange(fila, 28, 1, 2).setValues([[corte ? "true" : "", costura ? "true" : ""]]);
+    }
     let fechaCorte = _normFechaVE(ws.getRange(fila, 32).getDisplayValue());
     let cortadoStockResp, cortadoDelta = 0, cortadoClave = "", cortadoRestante = null;
 
@@ -585,12 +596,13 @@ function marcarRuedo(p, rol) {
     }
 
     const resp = {
-      success:    true,
-      fila:       fila,
-      corte:      corte   ? "true" : "",
-      costura:    costura ? "true" : "",
-      fechaCorte: fechaCorte,
-      estado:     nuevoEstado
+      success:       true,
+      fila:          fila,
+      corte:         corte         ? "true" : "",
+      costura:       costura       ? "true" : "",
+      corteRecibido: corteRecibido ? "true" : "",
+      fechaCorte:    fechaCorte,
+      estado:        nuevoEstado
     };
     if (paso === "corte") {
       resp.cortadosStock   = cortadoStockResp;
@@ -653,11 +665,12 @@ function getProduccion() {
       verificado:     String(row[25] || "").trim(),
       // Piezas de joyería (col 24). Vacío en los pantalones.
       piezas:  _esJoya(row[3]) ? _piezasDe(row) : "",
-      // Pasos de Ajuste de ruedo (col 28 Corte, col 29 Costura). Si ya venía
-      // como Ruedo listo/Empaquetado antes de existir estas columnas, se
-      // consideran ambos completados.
-      corte:   (_esCambioDeTalla(row[27]) || (estado === ESTADO_RUEDO_LISTO || estado === "Empaquetado" || estado === "Entregado a delivery")) ? "true" : "",
-      costura: (_esCambioDeTalla(row[28]) || (estado === ESTADO_RUEDO_LISTO || estado === "Empaquetado" || estado === "Entregado a delivery")) ? "true" : "",
+      // Pasos de Ajuste de ruedo (col 28 Corte, col 29 Costura, col 34 Corte recibido).
+      // Si ya venía como Ruedo listo/Empaquetado antes de existir estas columnas,
+      // Corte y Costura se consideran completados.
+      corte:         (_esCambioDeTalla(row[27]) || (estado === ESTADO_RUEDO_LISTO || estado === "Empaquetado" || estado === "Entregado a delivery")) ? "true" : "",
+      costura:       (_esCambioDeTalla(row[28]) || (estado === ESTADO_RUEDO_LISTO || estado === "Empaquetado" || estado === "Entregado a delivery")) ? "true" : "",
+      corteRecibido: _esCambioDeTalla(row[33]) ? "true" : "",
     });
   }
   pedidos.sort((a, b) => a.fechaSort.localeCompare(b.fechaSort));
