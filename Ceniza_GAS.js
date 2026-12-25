@@ -7,7 +7,7 @@
 // código queda pegado en el editor pero la web app sigue sirviendo el viejo,
 // sin ningún aviso. El síntoma es siempre el mismo —"publiqué el arreglo y no
 // funciona"— y hasta ahora solo se podía diagnosticar a base de capturas.
-const VERSION_BACKEND = "2026.12.24";
+const VERSION_BACKEND = "2026.12.25";
 
 const SHEET_ID = "1xWtQo2E4supdMs0vpHMvMQNXxEsiCI53j399qJzV8RE";
 // La hoja y el mes activo se abren SOLO cuando una consulta los necesita.
@@ -2505,6 +2505,17 @@ function _auditoriasGuardadas() {
   }
 }
 
+function _contarNuevasRecurrentes(filas, desde, hasta, primeras) {
+  const porVendedora = {};
+  for (let i = 1; i < filas.length; i++) {
+    const f = _filaComisionable(filas[i]);
+    if (!f || (desde && f.fecha < desde) || (hasta && f.fecha >= hasta)) continue;
+    const v = porVendedora[f.resp] || (porVendedora[f.resp] = { nuevas: 0, recurrentes: 0 });
+    if (_esRecurrente(_claveClienta(filas[i]), f.fecha, primeras)) v.recurrentes++; else v.nuevas++;
+  }
+  return porVendedora;
+}
+
 // Escala y comisión de una quincena, o null si es anterior al esquema nuevo.
 // `porVendedora[resp]` = pantalones de clientas nuevas / recurrentes de TODA la
 // quincena (el pago no depende de qué días se anotaron conversaciones).
@@ -2525,13 +2536,7 @@ function _cierreQuincena(filas, desde, hasta, conv, primeras, auditorias, cortes
   c.escala = candidatas.length
     ? candidatas.reduce((a, b) => b.n < a.n ? b : a)
     : escalas[ESCALA_SIN_DATOS - 1];
-  c.porVendedora = {};
-  for (let i = 1; i < filas.length; i++) {
-    const f = _filaComisionable(filas[i]);
-    if (!f || f.fecha < desde || f.fecha >= hasta) continue;
-    const v = c.porVendedora[f.resp] || (c.porVendedora[f.resp] = { nuevas: 0, recurrentes: 0 });
-    if (_esRecurrente(_claveClienta(filas[i]), f.fecha, primeras)) v.recurrentes++; else v.nuevas++;
-  }
+  c.porVendedora = _contarNuevasRecurrentes(filas, desde, hasta, primeras);
   return c;
 }
 
@@ -2637,6 +2642,47 @@ function desglosePorProductoColor(datos, desde, hasta) {
   return m;
 }
 
+function _buildSubPeriodoResumen(datos, todas, desdeSub, hastaSub, labelSub, cierre, primeras) {
+  const conteo    = contarPantsPorVendedora(datos, desdeSub, hastaSub);
+  const joyas     = contarJoyasPorVendedora(datos, desdeSub, hastaSub);
+  const desglose  = desglosePorProductoColor(datos, desdeSub, hastaSub);
+  const porVendNR = cierre ? _contarNuevasRecurrentes(todas, desdeSub, hastaSub, primeras) : {};
+  const nombres   = new Set([...Object.keys(conteo), ...Object.keys(joyas), ...Object.keys(porVendNR)]);
+  const vendedoras = Array.from(nombres).map(nombre => {
+    const pants = conteo[nombre] || 0;
+    const piezasJoya = joyas[nombre] || 0;
+    const comisionJoya = +(piezasJoya * COMISION_JOYA).toFixed(2);
+    let base;
+    if (cierre) {
+      const nr = porVendNR[nombre] || { nuevas: 0, recurrentes: 0 };
+      const comNuevas = nr.nuevas * cierre.escala.pago;
+      const comRec = nr.recurrentes * PAGO_RECURRENTE;
+      const comision = (comNuevas + comRec).toFixed(2);
+      base = {
+        pct: "Escala " + cierre.escala.n,
+        comision,
+        totalAPagar: (BASE_FIJA + parseFloat(comision) + comisionJoya).toFixed(2),
+        comisionNuevas: comNuevas.toFixed(2),
+        comisionRecurrentes: comRec.toFixed(2),
+        pantsNuevas: nr.nuevas,
+        pantsRecurrentes: nr.recurrentes
+      };
+    } else {
+      const calc = _calcularComision(pants);
+      base = Object.assign({}, calc, {
+        totalAPagar: (parseFloat(calc.totalAPagar) + comisionJoya).toFixed(2)
+      });
+    }
+    return Object.assign({ nombre, pants, piezasJoya, comisionJoya: comisionJoya.toFixed(2), baseFija: BASE_FIJA }, base);
+  });
+  return {
+    label: labelSub,
+    totalPants: Object.values(conteo).reduce((a, b) => a + b, 0),
+    desglose,
+    vendedoras
+  };
+}
+
 function getComisiones(quincena, arrastresJson, rol) {
 
   const ws    = hoja().getSheetByName("Pedidos " + mesActivo());
@@ -2662,9 +2708,11 @@ function getComisiones(quincena, arrastresJson, rol) {
 
   // Esquema por escalas (desde nov 2026): cada quincena se paga sola, con su
   // propia escala. El arrastre de la 1ª quincena ya no cuenta para nada.
-  let cierre = null, cierreAnt = null;
+  let cierre = null, cierreAnt = null, todas = null, primeras = null;
   if (q.actual.desde >= INICIO_ESCALAS) {
-    const todas = _filasTodasLasHojas(), conv = _conversacionesGuardadas(), primeras = _primerasCompras(todas);
+    todas = _filasTodasLasHojas();
+    const conv = _conversacionesGuardadas();
+    primeras = _primerasCompras(todas);
     const auditorias = _auditoriasGuardadas(), cortes = _cortesGuardados();
     cierre = _cierreQuincena(todas, q.actual.desde, q.actual.hasta, conv, primeras, auditorias, cortes);
     cierre.ultimoDia = _ultimoDiaConConversaciones(todas, hoy, conv, primeras);
@@ -2706,8 +2754,17 @@ function getComisiones(quincena, arrastresJson, rol) {
   });
   const totalMes = Object.values(conteoMes).reduce((a, b) => a + b, 0);
   const desglose = desglosePorProductoColor(datos, q.actual.desde, q.actual.hasta);
+  const dia16    = new Date(hoy.getFullYear(), hoy.getMonth(), 16);
+  const q1Rango  = { desde: mesInicio, hasta: dia16 };
+  const q2Rango  = { desde: dia16, hasta: q.actual.hasta };
+  const quincenas = {
+    q1: _buildSubPeriodoResumen(datos, todas || [[]], q1Rango.desde, q1Rango.hasta,
+          "1ª quincena · " + _etiquetaRango(q1Rango), cierre, primeras || {}),
+    q2: _buildSubPeriodoResumen(datos, todas || [[]], q2Rango.desde, q2Rango.hasta,
+          "2ª quincena · " + _etiquetaRango(q2Rango), cierre, primeras || {})
+  };
   const res = { mes: mesActivo(), quincenaLabel, quincenaAnteriorLabel, fechaInicioStr, vendedoras, totalMes, desglose,
-                cierre, escalas: cierre ? cierre.escalas : ESCALAS, pagoRecurrente: PAGO_RECURRENTE, sueldoMes: BASE_FIJA * 2,
+                quincenas, cierre, escalas: cierre ? cierre.escalas : ESCALAS, pagoRecurrente: PAGO_RECURRENTE, sueldoMes: BASE_FIJA * 2,
                 escalaAnterior: cierreAnt ? cierreAnt.escala : null };
   // Solo la dueña recibe los montos por pantalón de cada escala
   return (cierre && rol !== "duena") ? _sinMontosPorPantalon(res) : res;
@@ -2721,6 +2778,7 @@ function getComisiones(quincena, arrastresJson, rol) {
 // (decisión de la dueña: 400 es la media que llevan ahora).
 const REF_PANTS_MES = 400;
 function _sinMontosPorPantalon(res) {
+  delete res.quincenas;
   const sinPago = e => e ? { n: e.n, nombre: e.nombre, conv: e.conv, aud: e.aud } : e;
   res.ingresosReferencia = {
     pantalones: REF_PANTS_MES, base: BASE_FIJA * 2,
