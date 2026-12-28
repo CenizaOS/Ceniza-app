@@ -7,7 +7,7 @@
 // código queda pegado en el editor pero la web app sigue sirviendo el viejo,
 // sin ningún aviso. El síntoma es siempre el mismo —"publiqué el arreglo y no
 // funciona"— y hasta ahora solo se podía diagnosticar a base de capturas.
-const VERSION_BACKEND = "2026.12.25";
+const VERSION_BACKEND = "2026.12.28";
 
 const SHEET_ID = "1xWtQo2E4supdMs0vpHMvMQNXxEsiCI53j399qJzV8RE";
 // La hoja y el mes activo se abren SOLO cuando una consulta los necesita.
@@ -222,6 +222,10 @@ const RUTAS_ROL = {
   // Qué estatus puede poner cada perfil del taller lo decide `cambiarEstado`
   cambiarEstado:        ["corte", "costura", "empaque", "delivery", "produccion", "duena"],
   marcarRuedo:          ["corte", "costura", "duena"],
+  marcarPasoCostura:    ["costura", "duena"],
+  ingresoBolsillos:     ["costura", "duena"],
+  consumoBolsillos:     ["costura", "duena"],
+  registrarQC:          ["empaque", "duena"],
   registrarPedidos:     ["vendedora", "duena"],
   editarPedido:         ["vendedora", "duena"],
   eliminarPedido:       ["vendedora", "duena"],
@@ -240,7 +244,7 @@ const RUTAS_ROL = {
 const CONFIG_POR_ROL = {
   vendedora:  ["ceniza_arreglos"],                            // pestaña Recogidas
   corte:      ["ceniza_arreglos", "ceniza_cortados_stock", "ceniza_cortados_diario"], // Arreglos + inv. cortados
-  costura:    ["ceniza_arreglos"],                            // pestaña Arreglos
+  costura:    ["ceniza_arreglos", "ceniza_bolsillos_stock", "ceniza_costura_operarias"], // Arreglos + bolsillos + operarias
   empaque:    ["ceniza_arreglos"],                            // arreglos + su cola
   delivery:   ["ceniza_arreglos", "ceniza_caja_delivery"],    // arreglos + su caja
   produccion: [],                                             // solo la ruta joyeria
@@ -392,12 +396,17 @@ function doGet(e) {
   try {
     if      (accion === "login")          data = login(e.parameter);
     else if (accion === "cambiarPin")     data = cambiarPin(e.parameter, rolToken);
-    else if (accion === "produccion")      data = getProduccion();
+    else if (accion === "produccion")      data = getProduccion(rolToken);
     else if (accion === "entregas")        data = getEntregas(e.parameter.fecha);
     else if (accion === "comisiones")      data = getComisiones(e.parameter.quincena, e.parameter.arrastres, rolToken);
     else if (accion === "registrarPedidos") data = _conLock(() => registrarPedidos(e.parameter));
     else if (accion === "cambiarEstado")   data = cambiarEstado(e.parameter, rolToken);
     else if (accion === "marcarRuedo")     data = _conLock(() => marcarRuedo(e.parameter, rolToken));
+    else if (accion === "marcarPasoCostura") data = _conLock(() => marcarPasoCostura(e.parameter, rolToken));
+    else if (accion === "ingresoBolsillos")  data = _conLock(() => ingresoBolsillos(e.parameter, rolToken));
+    else if (accion === "consumoBolsillos")  data = _conLock(() => consumoBolsillos(e.parameter, rolToken));
+    else if (accion === "registrarQC")       data = _conLock(() => registrarQC(e.parameter, rolToken));
+    else if (accion === "productividadCostura") data = getProductividadCostura();
     else if (accion === "editarPedido")    data = editarPedido(e.parameter);
     else if (accion === "eliminarPedido")  data = eliminarPedido(e.parameter);
     else if (accion === "historial")       data = getHistorial(e.parameter.responsable, e.parameter.fecha, e.parameter.desde);
@@ -471,6 +480,15 @@ function cambiarEstado(p, rol) {
         return { success: false, error: "Ese pantalón ya está en «" + actual + "». Actualiza la lista." };
       }
     }
+    if (rol === "empaque" && p.estado === "Entregado a delivery") {
+      const prod = String(ws.getRange(fila, 4).getDisplayValue() || "").trim();
+      if (!_esJoya(prod)) {
+        const qcStatus = String(ws.getRange(fila, 35).getDisplayValue() || "").trim().toUpperCase();
+        if (qcStatus !== "APROBADO") {
+          return { success: false, error: "Debes aprobar Control de Calidad (QC) antes de entregar a delivery." };
+        }
+      }
+    }
     ws.getRange(fila, 12).setValue(p.estado); // Columna L
     return { success: true, fila: fila, estado: p.estado };
   } catch(err) {
@@ -528,6 +546,31 @@ function marcarRuedo(p, rol) {
 
     const prevCorte = corte;
     const marcado = _esCambioDeTalla(p.valor);
+
+    // Candado 3: para cerrar Costura lista deben estar los pasos completos
+    // (5/5 en Clásico, 4/4 sin bolsillo en Pareo), salvo autorización de supervisor.
+    if (paso === "costura" && marcado && rol === "costura") {
+      const pid = _pedidoId(ws, fila);
+      const prodPrenda = String(ws.getRange(fila, 4).getDisplayValue() || "").trim();
+      const opsReq = _opsParaProducto(prodPrenda);
+      const pasos = _pasosCosturaDePedido(pid);
+      const completados = opsReq.filter(op => pasos[op] && pasos[op].done).length;
+      if (completados < opsReq.length) {
+        const pinSup = String(p.pinSupervisor || "").trim();
+        const pinDuena = String((_leerPines().duena) || "").trim();
+        if (p.forzar === "true" && pinDuena && pinSup === pinDuena) {
+          const operariaActiva = String(p.operaria || "Costura").trim();
+          _appendCosturaLog(pid, "FORZAR_CIERRE", "Supervisor (Dueña)", "COMPLETADO",
+            "Omitió pasos (" + completados + "/" + opsReq.length + ") · " + operariaActiva);
+        } else {
+          return {
+            success: false,
+            error: "Bloqueado: completa los " + opsReq.length + " pasos de costura (" + completados + "/" + opsReq.length + ") antes de marcar Costura lista."
+          };
+        }
+      }
+    }
+
     if (paso === "corte") corte = marcado;
     else if (paso === "corte_recibido") corteRecibido = marcado;
     else costura = marcado;
@@ -540,6 +583,16 @@ function marcarRuedo(p, rol) {
     } else {
       ws.getRange(fila, 28, 1, 2).setValues([[corte ? "true" : "", costura ? "true" : ""]]);
     }
+
+    let qcCleared = false;
+    if (paso === "costura" && marcado) {
+      const qcActual = String(ws.getRange(fila, 35).getDisplayValue() || "").trim().toUpperCase();
+      if (qcActual === "RECHAZADO") {
+        ws.getRange(fila, 35, 1, 5).setValues([["", "", "", "", ""]]);
+        qcCleared = true;
+      }
+    }
+
     let fechaCorte = _normFechaVE(ws.getRange(fila, 32).getDisplayValue());
     let cortadoStockResp, cortadoDelta = 0, cortadoClave = "", cortadoRestante = null;
 
@@ -604,6 +657,13 @@ function marcarRuedo(p, rol) {
       fechaCorte:    fechaCorte,
       estado:        nuevoEstado
     };
+    if (qcCleared) {
+      resp.qcStatus = "";
+      resp.qcMotivo = "";
+      resp.qcNota   = "";
+      resp.qcUser   = "";
+      resp.qcTimestamp = "";
+    }
     if (paso === "corte") {
       resp.cortadosStock   = cortadoStockResp;
       resp.cortadoDelta    = cortadoDelta;
@@ -616,11 +676,589 @@ function marcarRuedo(p, rol) {
   }
 }
 
+// ─── COSTURA: 5 OPERACIONES, LOG DE TRAZABILIDAD, BOLSILLOS Y QC ─────────────
+const COSTURA_LOG_SHEET   = "costura_log";
+const BOLSILLOS_LOG_SHEET = "bolsillos_log";
+const COSTURA_OPS         = ["ARMADO", "PEGAR_BOLSILLOS", "CERRADO", "PRETINA", "RUEDO"];
+const COSTURA_LOG_ESTADOS = ["COMPLETADO", "MODIFICADO", "REVERSADO"];
+const QC_MOTIVOS_RECHAZO  = ["Tiro", "Bolsillo", "Cierre", "Pretina", "Ruedo", "Hilo", "Hueco / Falla de tela"];
+const QC_MOTIVO_A_OP      = {
+  "Tiro":     "ARMADO",
+  "Bolsillo": "PEGAR_BOLSILLOS",
+  "Cierre":   "CERRADO",
+  "Pretina":  "PRETINA",
+  "Ruedo":    "RUEDO"
+};
+
+function _isoAhoraCaracas() {
+  return Utilities.formatDate(new Date(), "America/Caracas", "yyyy-MM-dd'T'HH:mm:ss") + "-04:00";
+}
+
+function _pedidoId(ws, fila) {
+  return ws.getName() + "#" + fila;
+}
+
+function _getCosturaLogSheet() {
+  let ws = hoja().getSheetByName(COSTURA_LOG_SHEET);
+  if (!ws) {
+    ws = hoja().insertSheet(COSTURA_LOG_SHEET);
+    ws.getRange(1, 1, 1, 7).setValues([["log_id", "pedido_id", "operacion", "operaria", "fecha_hora", "estado", "detalle"]]);
+    ws.getRange(1, 1, 1, 7).setFontWeight("bold");
+    ws.setFrozenRows(1);
+  }
+  return ws;
+}
+
+function _appendCosturaLog(pedidoId, operacion, operaria, estado, detalle) {
+  const ws = _getCosturaLogSheet();
+  const logId = Utilities.getUuid();
+  const ts = _isoAhoraCaracas();
+  const row = [logId, pedidoId, operacion, operaria, ts, estado, detalle || ""];
+  const nextRow = ws.getLastRow() + 1;
+  ws.getRange(nextRow, 5).setNumberFormat("@");
+  ws.getRange(nextRow, 1, 1, row.length).setValues([row]);
+  return { log_id: logId, pedido_id: pedidoId, operacion, operaria, fecha_hora: ts, estado, detalle: detalle || "" };
+}
+
+function _opsParaProducto(producto) {
+  if (String(producto || "").toLowerCase().indexOf("pareo") !== -1) {
+    return ["ARMADO", "CERRADO", "PRETINA", "RUEDO"];
+  }
+  return COSTURA_OPS;
+}
+
+function _leerMapaPasosCostura(activePidsMap) {
+  const ws = hoja().getSheetByName(COSTURA_LOG_SHEET);
+  const mapa = {};
+  if (!ws) return mapa;
+  const datos = ws.getDataRange().getDisplayValues();
+  for (let i = 1; i < datos.length; i++) {
+    const row = datos[i];
+    const pid = String(row[1] || "").trim();
+    if (!pid) continue;
+    if (activePidsMap && !activePidsMap[pid]) continue;
+    const op  = String(row[2] || "").trim();
+    if (COSTURA_OPS.indexOf(op) === -1) continue;
+    const est = String(row[5] || "").trim().toUpperCase();
+    const det = String(row[6] || "").trim();
+    if (!mapa[pid]) mapa[pid] = {};
+    const prev = mapa[pid][op];
+    if (est === "COMPLETADO" || est === "MODIFICADO") {
+      const desc = det.indexOf("Descontó bolsillo") === 0
+        ? true
+        : (est === "MODIFICADO" && prev ? !!prev.descontadoBolsillo : false);
+      mapa[pid][op] = {
+        done: true,
+        operaria: String(row[3] || "").trim(),
+        fecha_hora: String(row[4] || "").trim(),
+        estado: est,
+        log_id: String(row[0] || "").trim(),
+        descontadoBolsillo: desc
+      };
+    } else if (est === "REVERSADO") {
+      mapa[pid][op] = {
+        done: false,
+        operaria: String(row[3] || "").trim(),
+        fecha_hora: String(row[4] || "").trim(),
+        estado: "REVERSADO",
+        log_id: String(row[0] || "").trim(),
+        descontadoBolsillo: false
+      };
+    }
+  }
+  return mapa;
+}
+
+function _pasosCosturaDePedido(pedidoId) {
+  const filtro = {};
+  filtro[pedidoId] = true;
+  const mapa = _leerMapaPasosCostura(filtro);
+  return mapa[pedidoId] || {};
+}
+
+function _getBolsillosLogSheet() {
+  let ws = hoja().getSheetByName(BOLSILLOS_LOG_SHEET);
+  if (!ws) {
+    ws = hoja().insertSheet(BOLSILLOS_LOG_SHEET);
+    ws.getRange(1, 1, 1, 9).setValues([["log_id", "fecha_hora", "color", "delta", "saldo", "lote", "operaria", "notas", "pedido_id"]]);
+    ws.getRange(1, 1, 1, 9).setFontWeight("bold");
+    ws.setFrozenRows(1);
+  }
+  return ws;
+}
+
+function _leerBolsillosStock() {
+  const raw = _leerConfigJSON(_configInterna(), "ceniza_bolsillos_stock", null);
+  const out = { nextLote: 1, items: {} };
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const nl = parseInt(raw.nextLote, 10);
+    if (!isNaN(nl) && nl >= 1) out.nextLote = nl;
+    if (raw.items && typeof raw.items === "object" && !Array.isArray(raw.items)) {
+      Object.keys(raw.items).forEach(k => {
+        const it = raw.items[k];
+        if (!it || typeof it !== "object") return;
+        const color = String(it.color || k).trim();
+        if (!color) return;
+        out.items[color] = {
+          color: color,
+          qty: Math.max(0, parseInt(it.qty, 10) || 0),
+          lote: parseInt(it.lote, 10) || 0,
+          fecha: String(it.fecha || "").trim(),
+          operaria: String(it.operaria || "").trim(),
+          notas: String(it.notas || "").trim()
+        };
+      });
+    }
+  }
+  return out;
+}
+
+function _guardarBolsillosStock(stockObj) {
+  return guardarConfig("ceniza_bolsillos_stock", JSON.stringify(stockObj), "duena");
+}
+
+function _buscarClaveBolsillo(items, color) {
+  const buscado = String(color || "").trim().toLowerCase();
+  if (!buscado) return "";
+  const keys = Object.keys(items || {});
+  for (let i = 0; i < keys.length; i++) {
+    if (keys[i].trim().toLowerCase() === buscado) return keys[i];
+  }
+  return "";
+}
+
+function _ajustarBolsilloStock(color, delta, operaria, pedidoId, notas, esTanda) {
+  const colorLimpio = String(color || "").trim();
+  if (!colorLimpio) return { adjusted: false, reason: "sin_color" };
+  const stock = _leerBolsillosStock();
+  let key = _buscarClaveBolsillo(stock.items, colorLimpio);
+  if (!key) {
+    if (!esTanda || delta <= 0) {
+      return { adjusted: false, reason: "sin_stock", stock: stock };
+    }
+    key = colorLimpio;
+    stock.items[key] = { color: key, qty: 0, lote: 0, fecha: "", operaria: "", notas: "" };
+  }
+  const item = stock.items[key];
+  if (delta < 0 && item.qty <= 0) {
+    return { adjusted: false, reason: "en_cero", color: key, restante: 0, stock: stock };
+  }
+  const nuevoSaldo = Math.max(0, item.qty + delta);
+  const deltaReal = nuevoSaldo - item.qty;
+  item.qty = nuevoSaldo;
+
+  let loteUsado = item.lote || 0;
+  if (esTanda && deltaReal > 0) {
+    loteUsado = stock.nextLote || 1;
+    stock.nextLote = loteUsado + 1;
+    item.lote = loteUsado;
+    item.fecha = Utilities.formatDate(new Date(), "America/Caracas", "dd/MM");
+    item.operaria = operaria || item.operaria;
+    if (notas !== undefined) item.notas = String(notas || "").trim();
+  }
+
+  _guardarBolsillosStock(stock);
+  const wsLog = _getBolsillosLogSheet();
+  const nextRow = wsLog.getLastRow() + 1;
+  wsLog.getRange(nextRow, 2).setNumberFormat("@");
+  wsLog.getRange(nextRow, 1, 1, 9).setValues([[
+    Utilities.getUuid(),
+    _isoAhoraCaracas(),
+    key,
+    deltaReal,
+    nuevoSaldo,
+    loteUsado || "",
+    operaria || "",
+    String(notas || "").trim(),
+    pedidoId || ""
+  ]]);
+  return { adjusted: deltaReal !== 0, delta: deltaReal, color: key, restante: nuevoSaldo, lote: loteUsado, stock: stock };
+}
+
+function marcarPasoCostura(p, rol) {
+  try {
+    const ws = hoja().getSheetByName("Pedidos " + mesActivo());
+    if (!ws) throw new Error("Hoja no encontrada");
+    const fila = parseInt(p.fila, 10);
+    if (!fila || fila < 2) return { success: false, error: "Fila inválida" };
+
+    const op = String(p.operacion || "").trim().toUpperCase();
+    const prodPrenda = String(ws.getRange(fila, 4).getDisplayValue() || "").trim();
+    const opsPermitidas = _opsParaProducto(prodPrenda);
+    if (opsPermitidas.indexOf(op) === -1) return { success: false, error: "Operación no aplicable para " + (prodPrenda || "esta prenda") };
+    const est = String(p.estado || "COMPLETADO").trim().toUpperCase();
+    if (COSTURA_LOG_ESTADOS.indexOf(est) === -1) return { success: false, error: "Estado de log inválido" };
+    const operaria = String(p.operaria || "").trim();
+    if (!operaria) return { success: false, error: "Falta la operaria activa" };
+
+    const actual = String(ws.getRange(fila, 12).getDisplayValue() || "").trim();
+    const tramo = TRAMO_TALLER[rol] || TRAMO_TALLER.costura;
+    if (rol && tramo && tramo.desde.indexOf(actual) === -1) {
+      return { success: false, error: "Ese pantalón ya está en «" + actual + "». Actualiza la lista." };
+    }
+
+    // Candado 1: requiere Corte recibido = TRUE
+    const corteRecibido = _esCambioDeTalla(ws.getRange(fila, 34).getDisplayValue());
+    if (!corteRecibido) {
+      return { success: false, error: "Debes marcar «Corte recibido» antes de registrar los pasos." };
+    }
+
+    const pedidoId = _pedidoId(ws, fila);
+    const pasosPrev = _pasosCosturaDePedido(pedidoId);
+    const prevOp = pasosPrev[op] || null;
+    let detalle = String(p.detalle || "").trim();
+    let bolsillosResp = null;
+    let bolsilloDelta = 0, bolsilloColor = "", bolsilloRestante = null;
+
+    if (op === "PEGAR_BOLSILLOS") {
+      const colorPrenda = String(ws.getRange(fila, 5).getDisplayValue() || "").trim();
+      if (est === "COMPLETADO" && !(prevOp && prevOp.done)) {
+        const aj = _ajustarBolsilloStock(colorPrenda, -1, operaria, pedidoId, "Consumo al pegar bolsillos", false);
+        bolsillosResp = aj.stock || _leerBolsillosStock();
+        if (aj.adjusted) {
+          bolsilloDelta = aj.delta;
+          bolsilloColor = aj.color;
+          bolsilloRestante = aj.restante;
+          detalle = "Descontó bolsillo " + aj.color;
+        }
+      } else if (est === "REVERSADO" && prevOp && prevOp.done && prevOp.descontadoBolsillo) {
+        const aj = _ajustarBolsilloStock(colorPrenda, 1, operaria, pedidoId, "Devolución por reverso de paso", false);
+        bolsillosResp = aj.stock || _leerBolsillosStock();
+        if (aj.adjusted) {
+          bolsilloDelta = aj.delta;
+          bolsilloColor = aj.color;
+          bolsilloRestante = aj.restante;
+          detalle = "Devolvió bolsillo " + aj.color;
+        }
+      }
+    }
+
+    _appendCosturaLog(pedidoId, op, operaria, est, detalle);
+    const pasosActualizados = _pasosCosturaDePedido(pedidoId);
+
+    const resp = {
+      success: true,
+      fila: fila,
+      pedidoId: pedidoId,
+      pasosCostura: pasosActualizados
+    };
+    if (bolsillosResp) {
+      resp.bolsillosStock   = bolsillosResp;
+      resp.bolsilloDelta    = bolsilloDelta;
+      resp.bolsilloColor    = bolsilloColor;
+      resp.bolsilloRestante = bolsilloRestante;
+    }
+    return resp;
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
+function ingresoBolsillos(p, rol) {
+  try {
+    const color = String(p.color || "").trim();
+    const cantidad = parseInt(p.cantidad, 10);
+    const operaria = String(p.operaria || "").trim() || "Costura";
+    const notas = String(p.notas || "").trim().slice(0, 120);
+    if (!color) return { success: false, error: "Falta el color" };
+    if (isNaN(cantidad) || cantidad <= 0) return { success: false, error: "Cantidad inválida" };
+    const aj = _ajustarBolsilloStock(color, cantidad, operaria, "", notas, true);
+    return {
+      success: true,
+      color: aj.color,
+      restante: aj.restante,
+      lote: aj.lote,
+      bolsillosStock: aj.stock
+    };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
+function consumoBolsillos(p, rol) {
+  try {
+    const color = String(p.color || "").trim();
+    const cantidad = parseInt(p.cantidad || "1", 10);
+    const operaria = String(p.operaria || "").trim() || "Costura";
+    if (!color) return { success: false, error: "Falta el color" };
+    if (isNaN(cantidad) || cantidad <= 0) return { success: false, error: "Cantidad inválida" };
+    const aj = _ajustarBolsilloStock(color, -cantidad, operaria, "", "Descuento manual", false);
+    if (!aj.adjusted) {
+      return { success: false, error: "No hay bolsillos disponibles para " + color, bolsillosStock: aj.stock };
+    }
+    return {
+      success: true,
+      color: aj.color,
+      restante: aj.restante,
+      bolsillosStock: aj.stock
+    };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
+function registrarQC(p, rol) {
+  try {
+    const ws = hoja().getSheetByName("Pedidos " + mesActivo());
+    if (!ws) throw new Error("Hoja no encontrada");
+    const fila = parseInt(p.fila, 10);
+    if (!fila || fila < 2) return { success: false, error: "Fila inválida" };
+
+    const status = String(p.status || "").trim().toUpperCase();
+    if (status !== "APROBADO" && status !== "RECHAZADO") {
+      return { success: false, error: "Estado QC inválido" };
+    }
+    const user = String(p.user || "").trim() || "Control y empaquetado";
+    const actual = String(ws.getRange(fila, 12).getDisplayValue() || "").trim();
+    if (actual === "Cancelado" || actual === "Entregado a cliente" || actual === "Entregado a delivery") {
+      return { success: false, error: "Ese pedido ya está en «" + actual + "»." };
+    }
+
+    if (!ws.getRange(1, 35).getValue()) ws.getRange(1, 35).setValue("QC status");
+    if (!ws.getRange(1, 36).getValue()) ws.getRange(1, 36).setValue("QC motivo");
+    if (!ws.getRange(1, 37).getValue()) ws.getRange(1, 37).setValue("QC nota");
+    if (!ws.getRange(1, 38).getValue()) ws.getRange(1, 38).setValue("QC usuario");
+    if (!ws.getRange(1, 39).getValue()) ws.getRange(1, 39).setValue("QC fecha");
+
+    const ts = _isoAhoraCaracas();
+    ws.getRange(fila, 39).setNumberFormat("@");
+
+    if (status === "APROBADO") {
+      ws.getRange(fila, 35, 1, 5).setValues([["APROBADO", "", "", user, ts]]);
+      let nuevoEstado = actual;
+      if (actual === ESTADO_RUEDO_LISTO || actual === "En producción" || actual === "Pagado") {
+        nuevoEstado = "Empaquetado";
+        ws.getRange(fila, 12).setValue(nuevoEstado);
+      }
+      return {
+        success: true,
+        fila: fila,
+        estado: nuevoEstado,
+        qcStatus: "APROBADO",
+        qcMotivo: "",
+        qcNota: "",
+        qcUser: user,
+        qcTimestamp: ts
+      };
+    }
+
+    const motivo = String(p.motivo || "").trim();
+    if (QC_MOTIVOS_RECHAZO.indexOf(motivo) === -1) {
+      return { success: false, error: "Motivo de rechazo inválido" };
+    }
+    const nota = String(p.nota || "").trim().slice(0, 120);
+    ws.getRange(fila, 35, 1, 5).setValues([["RECHAZADO", motivo, nota, user, ts]]);
+    ws.getRange(fila, 12).setValue("En producción");
+    ws.getRange(fila, 29).setValue(""); // Limpia Costura lista para que regrese a Costura
+
+    const pedidoId = _pedidoId(ws, fila);
+    _appendCosturaLog(pedidoId, "QC_RECHAZO", user, "REVERSADO", motivo + (nota ? " — " + nota : ""));
+
+    const opRechazada = QC_MOTIVO_A_OP[motivo];
+    if (opRechazada) {
+      const pasos = _pasosCosturaDePedido(pedidoId);
+      if (pasos[opRechazada] && pasos[opRechazada].done) {
+        _appendCosturaLog(pedidoId, opRechazada, user, "REVERSADO", "Devuelto desde QC: " + motivo);
+      }
+    }
+
+    return {
+      success: true,
+      fila: fila,
+      pedidoId: pedidoId,
+      estado: "En producción",
+      costura: "",
+      qcStatus: "RECHAZADO",
+      qcMotivo: motivo,
+      qcNota: nota,
+      qcUser: user,
+      qcTimestamp: ts,
+      pasosCostura: _pasosCosturaDePedido(pedidoId)
+    };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
+// ─── PRODUCTIVIDAD Y TRAZABILIDAD DE COSTURA (Dueña) ──────────────────────────
+function getProductividadCostura() {
+  const hoyIso = Utilities.formatDate(new Date(), "America/Caracas", "yyyy-MM-dd");
+  const mesPref = hoyIso.slice(0, 7);
+  const pHoy = hoyIso.split("-").map(Number);
+  const semDate = new Date(pHoy[0], pHoy[1] - 1, pHoy[2] - 6);
+  const semIso = semDate.getFullYear() + "-" +
+    String(semDate.getMonth() + 1).padStart(2, "0") + "-" +
+    String(semDate.getDate()).padStart(2, "0");
+
+  const wsLog = hoja().getSheetByName(COSTURA_LOG_SHEET);
+  const operariasMap = {};
+  const prendasPorOp = {};
+  const ultimoAutorOp = {}; // pedidoId -> { op -> operaria }
+  const rechazosPorMotivo = {};
+  let totalRechazosMes = 0;
+  let totalPasosMes = 0;
+  let totalPasosSemana = 0;
+  let totalPasosHoy = 0;
+  let forzarCierreMes = 0;
+
+  const ensureOp = (nom) => {
+    const k = nom || "Sin nombre";
+    if (!operariasMap[k]) {
+      operariasMap[k] = {
+        nombre: k,
+        pasosHoy: 0,
+        pasosSemana: 0,
+        pasosMes: 0,
+        prendasMes: 0,
+        porOp: { ARMADO: 0, PEGAR_BOLSILLOS: 0, CERRADO: 0, PRETINA: 0, RUEDO: 0 },
+        rechazosMes: 0,
+        rechazosDetalle: {}
+      };
+      prendasPorOp[k] = {};
+    }
+    return operariasMap[k];
+  };
+
+  if (wsLog) {
+    const datos = wsLog.getDataRange().getDisplayValues();
+    for (let i = 1; i < datos.length; i++) {
+      const row = datos[i];
+      const pid = String(row[1] || "").trim();
+      const op  = String(row[2] || "").trim();
+      const operaria = String(row[3] || "").trim();
+      const ts  = String(row[4] || "").trim();
+      const est = String(row[5] || "").trim().toUpperCase();
+      const det = String(row[6] || "").trim();
+      const diaIso = ts.slice(0, 10);
+      if (!pid || !diaIso) continue;
+
+      const enMes = diaIso.indexOf(mesPref) === 0;
+      const enSem = diaIso >= semIso && diaIso <= hoyIso;
+      const esHoy = diaIso === hoyIso;
+
+      if (COSTURA_OPS.indexOf(op) !== -1 && (est === "COMPLETADO" || est === "MODIFICADO")) {
+        if (!ultimoAutorOp[pid]) ultimoAutorOp[pid] = {};
+        ultimoAutorOp[pid][op] = operaria;
+        if (enMes) {
+          const rec = ensureOp(operaria);
+          rec.pasosMes++;
+          rec.porOp[op] = (rec.porOp[op] || 0) + 1;
+          prendasPorOp[rec.nombre][pid] = true;
+          totalPasosMes++;
+          if (enSem) { rec.pasosSemana++; totalPasosSemana++; }
+          if (esHoy) { rec.pasosHoy++; totalPasosHoy++; }
+        }
+      } else if (op === "FORZAR_CIERRE" && enMes) {
+        forzarCierreMes++;
+      } else if (op === "QC_RECHAZO" && enMes) {
+        totalRechazosMes++;
+        const motivo = det.split(" — ")[0].trim() || "Otro";
+        rechazosPorMotivo[motivo] = (rechazosPorMotivo[motivo] || 0) + 1;
+        const opAttr = QC_MOTIVO_A_OP[motivo];
+        const autor = (opAttr && ultimoAutorOp[pid] && ultimoAutorOp[pid][opAttr]) ? ultimoAutorOp[pid][opAttr] : null;
+        if (autor) {
+          const rec = ensureOp(autor);
+          rec.rechazosMes++;
+          rec.rechazosDetalle[motivo] = (rec.rechazosDetalle[motivo] || 0) + 1;
+        }
+      }
+    }
+  }
+
+  Object.keys(operariasMap).forEach(k => {
+    operariasMap[k].prendasMes = Object.keys(prendasPorOp[k] || {}).length;
+  });
+
+  // Contar aprobados actuales en la hoja activa
+  let qcAprobadosActivos = 0;
+  let qcRechazadosActivos = 0;
+  const wsPed = hoja().getSheetByName("Pedidos " + mesActivo());
+  if (wsPed) {
+    const pDatos = wsPed.getDataRange().getDisplayValues();
+    for (let i = 1; i < pDatos.length; i++) {
+      const st = String(pDatos[i][34] || "").trim().toUpperCase();
+      if (st === "APROBADO") qcAprobadosActivos++;
+      else if (st === "RECHAZADO") qcRechazadosActivos++;
+    }
+  }
+
+  const operarias = Object.values(operariasMap).sort((a, b) => b.pasosMes - a.pasosMes);
+  return {
+    mes: mesPref,
+    hoy: hoyIso,
+    semanaDesde: semIso,
+    totales: {
+      pasosHoy: totalPasosHoy,
+      pasosSemana: totalPasosSemana,
+      pasosMes: totalPasosMes,
+      rechazosMes: totalRechazosMes,
+      qcAprobadosActivos: qcAprobadosActivos,
+      qcRechazadosActivos: qcRechazadosActivos,
+      forzarCierreMes: forzarCierreMes
+    },
+    rechazosPorMotivo: rechazosPorMotivo,
+    operarias: operarias
+  };
+}
+
+// Utilidad manual para archivar filas de costura_log de pedidos ya cerrados
+// (Entregado a cliente / Cancelado) con más de N días de antigüedad.
+function archivarCosturaLogAntiguo(diasAntiguedad) {
+  const dias = parseInt(diasAntiguedad, 10) || 60;
+  const wsLog = hoja().getSheetByName(COSTURA_LOG_SHEET);
+  if (!wsLog) return { archivadas: 0 };
+
+  const wsPed = hoja().getSheetByName("Pedidos " + mesActivo());
+  const estadosActivos = ["Pagado", "En producción", ESTADO_RUEDO_LISTO, "Empaquetado", "Entregado a delivery"];
+  const activosSet = {};
+  if (wsPed) {
+    const pDatos = wsPed.getDataRange().getDisplayValues();
+    for (let i = 1; i < pDatos.length; i++) {
+      if (estadosActivos.indexOf(String(pDatos[i][11] || "").trim()) !== -1) {
+        activosSet[_pedidoId(wsPed, i + 1)] = true;
+      }
+    }
+  }
+
+  const corteMs = Date.now() - dias * 86400000;
+  const datos = wsLog.getDataRange().getDisplayValues();
+  const mantener = [datos[0]];
+  const archivar = [];
+
+  for (let i = 1; i < datos.length; i++) {
+    const row = datos[i];
+    const pid = String(row[1] || "").trim();
+    const tsMs = Date.parse(String(row[4] || "").trim());
+    if (!activosSet[pid] && !isNaN(tsMs) && tsMs < corteMs) {
+      archivar.push(row);
+    } else {
+      mantener.push(row);
+    }
+  }
+
+  if (!archivar.length) return { archivadas: 0, restantes: mantener.length - 1 };
+
+  let wsArch = hoja().getSheetByName("costura_log_archivo");
+  if (!wsArch) {
+    wsArch = hoja().insertSheet("costura_log_archivo");
+    wsArch.getRange(1, 1, 1, 7).setValues([datos[0]]);
+    wsArch.setFrozenRows(1);
+  }
+  const startArch = wsArch.getLastRow() + 1;
+  wsArch.getRange(startArch, 1, archivar.length, archivar[0].length).setValues(archivar);
+
+  wsLog.clearContents();
+  wsLog.getRange(1, 1, mantener.length, mantener[0].length).setValues(mantener);
+  return { archivadas: archivar.length, restantes: mantener.length - 1 };
+}
+
 // ─── PRODUCCIÓN ──────────────────────────────────────────────────────────────
-function getProduccion() {
+function getProduccion(rol) {
   const ws    = hoja().getSheetByName("Pedidos " + mesActivo());
   const datos = ws.getDataRange().getDisplayValues();
   const estadosProduccion = ["Pagado", "En producción", ESTADO_RUEDO_LISTO, "Empaquetado", "Entregado a delivery"];
+  const incluirCosturaMeta = (!rol || rol === "costura" || rol === "duena");
+  const activePids = {};
   const pedidos = [];
   for (let i = 1; i < datos.length; i++) {
     const row = datos[i];
@@ -629,8 +1267,11 @@ function getProduccion() {
     if (!estadosProduccion.includes(estado)) continue;
     const fechaStr    = _normFechaVE(row[12]);
     const fechaRegStr = _normFechaVE(row[0]);
-    pedidos.push({
+    const pedidoId    = _pedidoId(ws, i + 1);
+    if (incluirCosturaMeta) activePids[pedidoId] = true;
+    const item = {
       fila:           i + 1,
+      pedidoId:       pedidoId,
       fechaRegistro:  fechaRegStr,
       horaRegistro:   _normHoraVE(row[30]),
       fechaEntrega:   fechaStr,
@@ -671,7 +1312,19 @@ function getProduccion() {
       corte:         (_esCambioDeTalla(row[27]) || (estado === ESTADO_RUEDO_LISTO || estado === "Empaquetado" || estado === "Entregado a delivery")) ? "true" : "",
       costura:       (_esCambioDeTalla(row[28]) || (estado === ESTADO_RUEDO_LISTO || estado === "Empaquetado" || estado === "Entregado a delivery")) ? "true" : "",
       corteRecibido: _esCambioDeTalla(row[33]) ? "true" : "",
-    });
+      qcStatus:      String(row[34] || "").trim().toUpperCase(),
+      qcMotivo:      String(row[35] || "").trim(),
+      qcNota:        String(row[36] || "").trim(),
+      qcUser:        String(row[37] || "").trim(),
+      qcTimestamp:   String(row[38] || "").trim(),
+    };
+    pedidos.push(item);
+  }
+  if (incluirCosturaMeta) {
+    const mapaPasos = _leerMapaPasosCostura(activePids);
+    for (let k = 0; k < pedidos.length; k++) {
+      pedidos[k].pasosCostura = mapaPasos[pedidos[k].pedidoId] || {};
+    }
   }
   pedidos.sort((a, b) => a.fechaSort.localeCompare(b.fechaSort));
   const grupos = {};
@@ -706,12 +1359,17 @@ function getProduccion() {
     cargaPorDia[f] = (cargaPorDia[f] || 0) + 1;
   }
 
-  return {
+  const resp = {
     mes:    mesActivo(),
     total:  pedidos.length,
     grupos: Object.entries(grupos).map(([fecha, items]) => ({ fecha, items })),
     cargaPorDia: cargaPorDia
   };
+  if (incluirCosturaMeta) {
+    resp.bolsillosStock   = _leerBolsillosStock();
+    resp.costuraOperarias = _leerConfigJSON(_configInterna(), "ceniza_costura_operarias", null);
+  }
+  return resp;
 }
 
 // ─── ENTREGAS ────────────────────────────────────────────────────────────────
