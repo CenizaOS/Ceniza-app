@@ -7,7 +7,7 @@
 // código queda pegado en el editor pero la web app sigue sirviendo el viejo,
 // sin ningún aviso. El síntoma es siempre el mismo —"publiqué el arreglo y no
 // funciona"— y hasta ahora solo se podía diagnosticar a base de capturas.
-const VERSION_BACKEND = "2026.12.29h";
+const VERSION_BACKEND = "2026.12.29i";
 
 const SHEET_ID = "1xWtQo2E4supdMs0vpHMvMQNXxEsiCI53j399qJzV8RE";
 // La hoja y el mes activo se abren SOLO cuando una consulta los necesita.
@@ -225,7 +225,7 @@ const RUTAS_ROL = {
   marcarPasoCostura:    ["costura", "duena"],
   ingresoBolsillos:     ["costura", "duena"],
   ingresoPretinas:      ["costura", "duena"],
-  ingresoLigas:         ["corte", "costura", "duena"],
+  ingresoLigas:         ["costura", "duena"],
   registrarQC:          ["empaque", "duena"],
   registrarPedidos:     ["vendedora", "duena"],
   editarPedido:         ["vendedora", "duena"],
@@ -1571,9 +1571,6 @@ function getProduccion(rol) {
     resp.pretinasStock    = _leerPretinasStock();
     resp.ligasStock       = _leerLigasStock();
     resp.costuraOperarias = _leerConfigJSON(_configInterna(), "ceniza_costura_operarias", null);
-  }
-  if (!rol || rol === "corte" || rol === "duena") {
-    resp.ligasStock = _leerLigasStock();
   }
   return resp;
 }
