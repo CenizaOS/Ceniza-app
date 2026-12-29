@@ -1702,8 +1702,9 @@ const CONFIG_KEYS = [
   'ceniza_pants_stock',
   // Stock de Pantalón Clásico cortado (pendiente por costura y empaquetado).
   'ceniza_cortados_stock',
-  // Stock de bolsillos pre-armados y nombres editables de operarias de costura.
+  // Stock de bolsillos pre-armados, ligas cortadas por tandas y operarias de costura.
   'ceniza_bolsillos_stock',
+  'ceniza_ligas_stock',
   'ceniza_costura_operarias'
 ];
 
@@ -1734,7 +1735,7 @@ function _aplicarConfigKeysDesdeDatos(data) {
       localStorage.setItem(clave, remoto);
       cambiadas++;
       if (clave === 'ceniza_arreglos') arreglosCambiados = true;
-      if (clave === 'ceniza_bolsillos_stock' || clave === 'ceniza_costura_operarias') tallerCfgCambiado = true;
+      if (clave === 'ceniza_bolsillos_stock' || clave === 'ceniza_ligas_stock' || clave === 'ceniza_costura_operarias') tallerCfgCambiado = true;
     }
   }
   _ultimaSyncConfig = Date.now();
@@ -5136,6 +5137,30 @@ async function loadProductividadCostura() {
         <div style="display:flex;flex-wrap:wrap;gap:5px">${motivos.map(([m, c]) => `<span style="font-size:11px;font-weight:700;background:var(--red-bg);color:var(--red);padding:2px 8px;border-radius:8px">${_escHtml(m)}: ${c}</span>`).join('')}</div>`;
     }
 
+    if (d.ligasStock && typeof d.ligasStock === 'object') {
+      localStorage.setItem('ceniza_ligas_stock', JSON.stringify(d.ligasStock));
+    }
+    if (d.bolsillosStock && typeof d.bolsillosStock === 'object') {
+      localStorage.setItem('ceniza_bolsillos_stock', JSON.stringify(d.bolsillosStock));
+    }
+    const totLigas = _totalLigasStock();
+    const totBols  = _totalBolsillosStock();
+    const ultLigas = ((d.ligasStock && d.ligasStock.historial) || []).slice(0, 3);
+    html += `<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--bg3)">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px">
+        <div style="font-size:10px;font-weight:700;color:var(--text3);text-transform:uppercase">Stock por lotes (Taller)</div>
+        <button type="button" onclick="abrirModalLigas()" style="font-size:11px;background:var(--bg3);border:1px solid var(--bg4);color:var(--text2);border-radius:8px;padding:4px 9px;cursor:pointer;font-weight:600">🪢 Ver ligas</button>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;font-size:11px">
+        <span style="background:var(--gold-bg);color:var(--gold-dim);font-weight:700;padding:3px 8px;border-radius:8px">🪢 Ligas cortadas: ${totLigas} uds.</span>
+        <span style="background:var(--bg3);color:var(--text2);font-weight:700;padding:3px 8px;border-radius:8px">🧵 Bolsillos armados: ${totBols} uds.</span>
+      </div>
+      ${ultLigas.length ? `<div style="margin-top:6px;font-size:11px;color:var(--text3)">Últimas tandas de ligas: ${ultLigas.map(h => {
+        const sg = h.delta > 0 ? `+${h.delta}` : String(h.delta);
+        return `${h.lote ? 'Lote ' + String(h.lote).padStart(2, '0') + ' ' : ''}${_escHtml(h.talla)} (${sg})`;
+      }).join(' · ')}</div>` : ''}
+    </div>`;
+
     window._prodCosturaHTML = html;
     if (cont) cont.innerHTML = html;
     const cardBtn = document.querySelector('#prod-costura-card button');
@@ -8180,6 +8205,9 @@ function _aplicarMetaCosturaDesdeProduccion(d) {
   if (d.bolsillosStock && typeof d.bolsillosStock === 'object') {
     localStorage.setItem('ceniza_bolsillos_stock', JSON.stringify(d.bolsillosStock));
   }
+  if (d.ligasStock && typeof d.ligasStock === 'object') {
+    localStorage.setItem('ceniza_ligas_stock', JSON.stringify(d.ligasStock));
+  }
   if (Array.isArray(d.costuraOperarias) && d.costuraOperarias.length) {
     localStorage.setItem('ceniza_costura_operarias', JSON.stringify(d.costuraOperarias));
   }
@@ -8723,6 +8751,25 @@ function _totalBolsillosStock() {
   return Object.values(st.items || {}).reduce((s, it) => s + Math.max(0, parseInt(it && it.qty, 10) || 0), 0);
 }
 
+function getLigasStock() {
+  let raw = (_tallerRol === 'corte' && _costData && _costData.ligasStock) ? _costData.ligasStock : null;
+  if (!raw) {
+    try { raw = JSON.parse(localStorage.getItem('ceniza_ligas_stock') || 'null'); } catch (_) { raw = null; }
+  }
+  const out = { nextLote: 1, items: {}, historial: [] };
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    if (parseInt(raw.nextLote, 10) >= 1) out.nextLote = parseInt(raw.nextLote, 10);
+    if (raw.items && typeof raw.items === 'object') out.items = raw.items;
+    if (Array.isArray(raw.historial)) out.historial = raw.historial;
+  }
+  return out;
+}
+
+function _totalLigasStock() {
+  const st = getLigasStock();
+  return Object.values(st.items || {}).reduce((s, it) => s + Math.max(0, parseInt(it && it.qty, 10) || 0), 0);
+}
+
 function _htmlCostureraLista(d, q) {
   d = _sinJoyeria(d);
   const esEmpaque       = _tallerRol === 'empaque';
@@ -8967,6 +9014,7 @@ function _renderCostureraLista() {
 
 function renderCosturera(d) {
   const esEmpaque       = _tallerRol === 'empaque';
+  const esCorte         = _tallerRol === 'corte';
   const esCostura       = _tallerRol === 'costura';
   const fechaTrabajoStr = fechaStr(fechaCostureraActual);
   const infoTaller      = _tallerInfoDia(fechaCostureraActual);
@@ -9000,6 +9048,14 @@ function renderCosturera(d) {
       </span>
       <span class="bolsillos-pill">${_totalBolsillosStock()} uds. · Ver stock</span>
     </button>` : '';
+  const ligasBarHtml = esCorte ? `
+    <button type="button" class="bolsillos-bar" onclick="abrirModalLigas()">
+      <span style="display:flex;align-items:center;gap:8px;font-size:13px;font-weight:700">
+        <span>🪢</span>
+        <span>Corte de ligas</span>
+      </span>
+      <span class="bolsillos-pill">${_totalLigasStock()} uds. · Registrar / Historial</span>
+    </button>` : '';
 
   const navHtml = `
     <div class="del-date-nav" style="margin-bottom:12px">
@@ -9013,6 +9069,7 @@ function renderCosturera(d) {
 
   const html = workerStripHtml
     + bolsillosBarHtml
+    + ligasBarHtml
     + navHtml
     + _barraBusqHtml('cost-buscar-input', 'Buscar cliente en todos los pedidos…', '_renderCostureraLista()', _costBusqQ)
     + `<div id="cost-list-wrap">${_htmlCostureraLista(d, _costBusqQ)}</div>`
@@ -11399,6 +11456,213 @@ function consumirBolsilloManual(color) {
       const ov = document.getElementById('taller-modal-overlay');
       if (ov && ov.classList.contains('open')) abrirModalBolsillos();
       mostrarToast(`✓ -1 bolsillo ${data.color} (${data.restante} uds.)`);
+    } catch (e) {
+      mostrarToast('✕ ' + e.message);
+    }
+  });
+}
+
+// ── Mini-módulo Corte de ligas (tandas grandes + historial) ──
+function _tallasParaLigas() {
+  const base = ['General', ...TALLAS_INV];
+  const stockKeys = Object.keys(getLigasStock().items || {});
+  const vistos = new Set();
+  const out = [];
+  [...stockKeys, ...base].forEach(t => {
+    const clean = String(t || '').trim();
+    if (!clean) return;
+    const low = clean.toLowerCase();
+    if (vistos.has(low)) return;
+    vistos.add(low);
+    out.push(clean);
+  });
+  return out;
+}
+
+function _usuarioLigasActual() {
+  const rol = localStorage.getItem('ceniza_rol') || _tallerRol || 'corte';
+  if (rol === 'duena') return _getNombreRol('duena') || 'Administración';
+  return _getNombreRol('corte') || 'Corte';
+}
+
+function abrirModalLigas() {
+  abrirTallerModal(_htmlModalLigas());
+}
+
+function _htmlModalLigas() {
+  const stock = getLigasStock();
+  const rows = Object.values(stock.items || {}).sort((a, b) => a.talla.localeCompare(b.talla));
+  const hist = Array.isArray(stock.historial) ? stock.historial : [];
+  const total = _totalLigasStock();
+  const ultLote = (stock.nextLote || 1) > 1 ? `Último lote #${String(stock.nextLote - 1).padStart(2, '0')}` : 'Sin lotes aún';
+  return `
+    <div class="taller-modal-hdr">
+      <div>
+        <div class="taller-modal-title">🪢 Corte de ligas</div>
+        <div style="font-size:11px;color:var(--text3)">Stock disponible: <b>${total} uds.</b> · ${_escHtml(ultLote)}</div>
+      </div>
+      <button class="form-close" onclick="cerrarTallerModal()">×</button>
+    </div>
+    <div style="display:flex;gap:8px;margin-bottom:12px">
+      <button type="button" class="taller-modal-btn primary" style="margin-top:0;flex:1" onclick="abrirFormTandaLigas('','ingreso')">+ Registrar tanda</button>
+      ${total > 0 ? `<button type="button" class="taller-modal-btn secondary" style="margin-top:0;width:auto;padding:12px 14px" onclick="abrirFormTandaLigas('','salida')">− Salida</button>` : ''}
+    </div>
+    ${rows.length ? `
+      <div style="font-size:10px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:.06em;margin-bottom:4px">Stock actual</div>
+      <div style="display:flex;flex-direction:column;margin-bottom:12px">
+        ${rows.map(it => {
+          const tEsc = _escHtml(it.talla);
+          const tJs = it.talla.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+          const loteTxt = it.lote ? `Lote ${String(it.lote).padStart(2, '0')}${it.fecha ? ' — ' + it.fecha : ''}` : 'Sin lote';
+          return `<div class="bolsillo-row">
+            <div style="min-width:0;flex:1">
+              <div style="font-size:14px;font-weight:700;color:var(--text)">${tEsc} · <span style="color:${it.qty > 0 ? 'var(--green)' : 'var(--red)'}">${it.qty} uds.</span></div>
+              <div style="font-size:11px;color:var(--text3);margin-top:2px">${_escHtml(loteTxt)}${it.usuario ? ' · ' + _escHtml(it.usuario) : ''}</div>
+              ${it.notas ? `<div style="font-size:11px;color:var(--text2);font-style:italic;margin-top:2px">${_escHtml(it.notas)}</div>` : ''}
+            </div>
+            <div class="bolsillo-actions">
+              <button type="button" class="bolsillo-btn" ${it.qty <= 0 ? 'disabled' : ''} onclick="consumirLigaManual('${tJs}')">-1</button>
+              <button type="button" class="bolsillo-btn add" onclick="abrirFormTandaLigas('${tJs}','ingreso')">+ Tanda</button>
+            </div>
+          </div>`;
+        }).join('')}
+      </div>` : `<div class="empty-state" style="padding:16px 0">Aún no hay tandas de ligas registradas. Pulsa <b>+ Registrar tanda</b>.</div>`}
+    ${hist.length ? `
+      <div style="padding-top:10px;border-top:1px solid var(--bg3)">
+        <div style="font-size:10px;font-weight:700;color:var(--text3);text-transform:uppercase;letter-spacing:.06em;margin-bottom:6px">Historial de tandas (${hist.length})</div>
+        <div style="display:flex;flex-direction:column;gap:6px;max-height:220px;overflow-y:auto">
+          ${hist.map(h => {
+            const esPos = (h.delta || 0) > 0;
+            const badgeBg = esPos ? 'var(--green-bg)' : 'var(--red-bg)';
+            const badgeClr = esPos ? 'var(--green)' : 'var(--red)';
+            const signo = esPos ? `+${h.delta}` : String(h.delta);
+            const fechaTxt = _fmtHoraCortaISO(h.iso) || '';
+            return `<div style="background:var(--bg3);border-radius:10px;padding:8px 10px">
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+                <div style="display:flex;align-items:center;gap:6px;min-width:0">
+                  <span style="font-size:11.5px;font-weight:800;padding:2px 7px;border-radius:8px;background:${badgeBg};color:${badgeClr};flex-shrink:0">${signo} uds.</span>
+                  <span style="font-size:13px;font-weight:700;color:var(--text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${_escHtml(h.talla || 'General')}</span>
+                </div>
+                ${h.lote ? `<span style="font-size:10.5px;font-weight:700;color:var(--gold-dim);white-space:nowrap">Lote ${String(h.lote).padStart(2, '0')}</span>` : ''}
+              </div>
+              <div style="font-size:10.5px;color:var(--text3);margin-top:3px">${[fechaTxt, h.usuario, `Saldo: ${h.saldo} uds.`].filter(Boolean).map(_escHtml).join(' · ')}</div>
+              ${h.notas ? `<div style="font-size:11px;color:var(--text2);font-style:italic;margin-top:2px">${_escHtml(h.notas)}</div>` : ''}
+            </div>`;
+          }).join('')}
+        </div>
+      </div>` : ''}
+  `;
+}
+
+function abrirFormTandaLigas(tallaPre, modo) {
+  const esSalida = modo === 'salida';
+  const tallas = _tallasParaLigas();
+  const selVal = tallaPre || tallas[0] || 'General';
+  const usuario = _usuarioLigasActual();
+  abrirTallerModal(`
+    <div class="taller-modal-hdr">
+      <div class="taller-modal-title">${esSalida ? '− Registrar salida de ligas' : '+ Registrar tanda de ligas'}</div>
+      <button class="form-close" onclick="abrirModalLigas()">×</button>
+    </div>
+    <div style="font-size:12px;color:var(--text3);margin-bottom:10px">Se registrará a nombre de <b>${_escHtml(usuario)}</b>.</div>
+    <div style="margin-bottom:10px">
+      <label style="display:block;font-size:11px;font-weight:700;color:var(--text3);text-transform:uppercase;margin-bottom:4px">Talla / Categoría</label>
+      <select id="liga-talla-sel" onchange="document.getElementById('liga-talla-otro-wrap').style.display=(this.value==='__otro__'?'':'none')"
+        style="width:100%;box-sizing:border-box;padding:11px;border-radius:12px;border:1px solid var(--bg4);background:var(--bg3);color:var(--text);font-size:14px">
+        ${tallas.map(t => `<option value="${_escHtml(t)}"${t.toLowerCase() === selVal.toLowerCase() ? ' selected' : ''}>${_escHtml(t)}</option>`).join('')}
+        <option value="__otro__">Otra medida / etiqueta…</option>
+      </select>
+    </div>
+    <div id="liga-talla-otro-wrap" style="display:none;margin-bottom:10px">
+      <input id="liga-talla-otro" type="text" maxlength="24" placeholder="Ej. Liga 4cm, XL-2XL"
+        style="width:100%;box-sizing:border-box;padding:11px;border-radius:12px;border:1px solid var(--bg4);background:var(--bg3);color:var(--text);font-size:14px">
+    </div>
+    <div style="margin-bottom:10px">
+      <label style="display:block;font-size:11px;font-weight:700;color:var(--text3);text-transform:uppercase;margin-bottom:4px">Cantidad de unidades *</label>
+      <input id="liga-qty" type="text" inputmode="numeric" placeholder="${esSalida ? 'Ej. 20' : 'Ej. 100'}"
+        style="width:100%;box-sizing:border-box;padding:11px;border-radius:12px;border:1px solid var(--bg4);background:var(--bg3);color:var(--text);font-size:15px;font-weight:700">
+    </div>
+    <div style="margin-bottom:12px">
+      <label style="display:block;font-size:11px;font-weight:700;color:var(--text3);text-transform:uppercase;margin-bottom:4px">Notas (opcional)</label>
+      <input id="liga-notas" type="text" maxlength="120" placeholder="${esSalida ? 'Ej. Entregado a Costura' : 'Ej. 2 rollos liga blanca 4cm'}"
+        style="width:100%;box-sizing:border-box;padding:11px;border-radius:12px;border:1px solid var(--bg4);background:var(--bg3);color:var(--text);font-size:14px">
+    </div>
+    <button type="button" class="taller-modal-btn ${esSalida ? 'danger' : 'primary'}" onclick="guardarMovimientoLigas('${esSalida ? 'salida' : 'ingreso'}')">${esSalida ? 'Registrar salida' : 'Guardar tanda'}</button>
+    <button type="button" class="taller-modal-btn secondary" onclick="abrirModalLigas()">Volver</button>
+  `);
+}
+
+function guardarMovimientoLigas(modo) {
+  const esSalida = modo === 'salida';
+  const sel = document.getElementById('liga-talla-sel')?.value || '';
+  const talla = sel === '__otro__'
+    ? (document.getElementById('liga-talla-otro')?.value || '').trim()
+    : sel.trim();
+  const qty = parseInt((document.getElementById('liga-qty')?.value || '').trim(), 10);
+  const notas = (document.getElementById('liga-notas')?.value || '').trim().slice(0, 120);
+  if (!talla) { mostrarToast('Selecciona o escribe una talla/categoría'); return; }
+  if (isNaN(qty) || qty <= 0) { mostrarToast('Ingresa una cantidad válida mayor a 0'); return; }
+  const usuario = _usuarioLigasActual();
+
+  mostrarToast(esSalida ? 'Registrando salida…' : 'Guardando tanda…');
+  _ruedoCola = _ruedoCola.then(async () => {
+    try {
+      const accion = esSalida ? 'consumoLigas' : 'ingresoLigas';
+      const qs = `&talla=${encodeURIComponent(talla)}&cantidad=${qty}&usuario=${encodeURIComponent(usuario)}&notas=${encodeURIComponent(notas)}`;
+      const data = await fetchData(accion, qs);
+      if (!data || !data.success) {
+        const msg = (data && data.error) || 'Error al guardar';
+        if (/no reconocida/i.test(msg)) throw new Error('Falta desplegar el backend actualizado en Apps Script');
+        throw new Error(msg);
+      }
+      if (data.ligasStock) {
+        if (_costData) _costData.ligasStock = data.ligasStock;
+        localStorage.setItem('ceniza_ligas_stock', JSON.stringify(data.ligasStock));
+        _ultimaSyncConfig = Date.now();
+      }
+      if (_costData && (_tallerRol === 'corte' || _tallerRol === 'costura' || _tallerRol === 'empaque')) {
+        _renderPantallasTaller(_costData);
+      }
+      if (window._prodCosturaHTML && document.getElementById('fin-prod-costura')) {
+        loadProductividadCostura();
+      }
+      abrirModalLigas();
+      if (esSalida) {
+        mostrarToast(`✓ -${qty} ligas ${data.talla} (${data.restante} uds.)`);
+      } else {
+        mostrarToast(`✓ +${qty} ligas ${data.talla} (Lote ${String(data.lote || '').padStart(2, '0')})`);
+      }
+    } catch (e) {
+      mostrarToast('✕ ' + e.message);
+    }
+  });
+}
+
+function consumirLigaManual(talla) {
+  const usuario = _usuarioLigasActual();
+  _ruedoCola = _ruedoCola.then(async () => {
+    try {
+      const qs = `&talla=${encodeURIComponent(talla)}&cantidad=1&usuario=${encodeURIComponent(usuario)}`;
+      const data = await fetchData('consumoLigas', qs);
+      if (!data || !data.success) {
+        const msg = (data && data.error) || 'Error al descontar';
+        if (/no reconocida/i.test(msg)) throw new Error('Falta desplegar el backend actualizado en Apps Script');
+        throw new Error(msg);
+      }
+      if (data.ligasStock) {
+        if (_costData) _costData.ligasStock = data.ligasStock;
+        localStorage.setItem('ceniza_ligas_stock', JSON.stringify(data.ligasStock));
+        _ultimaSyncConfig = Date.now();
+      }
+      if (_costData && (_tallerRol === 'corte' || _tallerRol === 'costura' || _tallerRol === 'empaque')) {
+        _renderPantallasTaller(_costData);
+      }
+      if (window._prodCosturaHTML && document.getElementById('fin-prod-costura')) {
+        loadProductividadCostura();
+      }
+      const ov = document.getElementById('taller-modal-overlay');
+      if (ov && ov.classList.contains('open')) abrirModalLigas();
+      mostrarToast(`✓ -1 liga ${data.talla} (${data.restante} uds.)`);
     } catch (e) {
       mostrarToast('✕ ' + e.message);
     }
