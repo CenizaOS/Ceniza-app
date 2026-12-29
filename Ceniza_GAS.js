@@ -7,7 +7,7 @@
 // código queda pegado en el editor pero la web app sigue sirviendo el viejo,
 // sin ningún aviso. El síntoma es siempre el mismo —"publiqué el arreglo y no
 // funciona"— y hasta ahora solo se podía diagnosticar a base de capturas.
-const VERSION_BACKEND = "2026.12.29g";
+const VERSION_BACKEND = "2026.12.29h";
 
 const SHEET_ID = "1xWtQo2E4supdMs0vpHMvMQNXxEsiCI53j399qJzV8RE";
 // La hoja y el mes activo se abren SOLO cuando una consulta los necesita.
@@ -1265,6 +1265,11 @@ function getProductividadCostura() {
         pasosMes: 0,
         prendasMes: 0,
         porOp: { ARMADO: 0, PEGAR_BOLSILLOS: 0, CERRADO: 0, PRETINA: 0, CORTE_RUEDO: 0, RUEDO: 0 },
+        lotes: {
+          bolsillos: { hoy: 0, semana: 0, mes: 0, tandasMes: 0 },
+          pretinas:  { hoy: 0, semana: 0, mes: 0, tandasMes: 0 },
+          ligas:     { hoy: 0, semana: 0, mes: 0, tandasMes: 0 }
+        },
         rechazosMes: 0,
         rechazosDetalle: {}
       };
@@ -1323,6 +1328,43 @@ function getProductividadCostura() {
     operariasMap[k].prendasMes = Object.keys(prendasPorOp[k] || {}).length;
   });
 
+  // Acumular tandas registradas por persona en bolsillos_log, pretinas_log y ligas_log
+  const totalesLotes = {
+    bolsillos: { hoy: 0, semana: 0, mes: 0, tandasMes: 0 },
+    pretinas:  { hoy: 0, semana: 0, mes: 0, tandasMes: 0 },
+    ligas:     { hoy: 0, semana: 0, mes: 0, tandasMes: 0 }
+  };
+  const acumularLotes = (sheetName, loteKey) => {
+    const wsL = hoja().getSheetByName(sheetName);
+    if (!wsL) return;
+    const lDatos = wsL.getDataRange().getDisplayValues();
+    for (let i = 1; i < lDatos.length; i++) {
+      const row = lDatos[i];
+      const ts = String(row[1] || "").trim();
+      const diaIso = ts.slice(0, 10);
+      const delta = parseInt(row[3], 10) || 0;
+      const loteNum = String(row[5] || "").trim();
+      const autor = String(row[6] || "").trim() || "Sin nombre";
+      if (!diaIso || delta <= 0 || !loteNum) continue;
+
+      const enMes = diaIso.indexOf(mesPref) === 0;
+      if (!enMes) continue;
+      const enSem = diaIso >= semIso && diaIso <= hoyIso;
+      const esHoy = diaIso === hoyIso;
+
+      const rec = ensureOp(autor);
+      rec.lotes[loteKey].mes += delta;
+      rec.lotes[loteKey].tandasMes++;
+      totalesLotes[loteKey].mes += delta;
+      totalesLotes[loteKey].tandasMes++;
+      if (enSem) { rec.lotes[loteKey].semana += delta; totalesLotes[loteKey].semana += delta; }
+      if (esHoy) { rec.lotes[loteKey].hoy += delta; totalesLotes[loteKey].hoy += delta; }
+    }
+  };
+  acumularLotes(BOLSILLOS_LOG_SHEET, "bolsillos");
+  acumularLotes(PRETINAS_LOG_SHEET, "pretinas");
+  acumularLotes(LIGAS_LOG_SHEET, "ligas");
+
   // Contar aprobados actuales en la hoja activa
   let qcAprobadosActivos = 0;
   let qcRechazadosActivos = 0;
@@ -1336,7 +1378,8 @@ function getProductividadCostura() {
     }
   }
 
-  const operarias = Object.values(operariasMap).sort((a, b) => b.pasosMes - a.pasosMes);
+  const scoreOp = o => o.pasosMes + o.lotes.bolsillos.mes + o.lotes.pretinas.mes + o.lotes.ligas.mes;
+  const operarias = Object.values(operariasMap).sort((a, b) => scoreOp(b) - scoreOp(a));
   return {
     mes: mesPref,
     hoy: hoyIso,
@@ -1348,7 +1391,8 @@ function getProductividadCostura() {
       rechazosMes: totalRechazosMes,
       qcAprobadosActivos: qcAprobadosActivos,
       qcRechazadosActivos: qcRechazadosActivos,
-      forzarCierreMes: forzarCierreMes
+      forzarCierreMes: forzarCierreMes,
+      lotes: totalesLotes
     },
     rechazosPorMotivo: rechazosPorMotivo,
     operarias: operarias,
