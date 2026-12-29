@@ -7,7 +7,7 @@
 // código queda pegado en el editor pero la web app sigue sirviendo el viejo,
 // sin ningún aviso. El síntoma es siempre el mismo —"publiqué el arreglo y no
 // funciona"— y hasta ahora solo se podía diagnosticar a base de capturas.
-const VERSION_BACKEND = "2026.12.29j";
+const VERSION_BACKEND = "2026.12.29k";
 
 const SHEET_ID = "1xWtQo2E4supdMs0vpHMvMQNXxEsiCI53j399qJzV8RE";
 // La hoja y el mes activo se abren SOLO cuando una consulta los necesita.
@@ -414,7 +414,7 @@ function doGet(e) {
     else if (accion === "productividadCostura") data = getProductividadCostura();
     else if (accion === "editarPedido")    data = editarPedido(e.parameter);
     else if (accion === "eliminarPedido")  data = eliminarPedido(e.parameter);
-    else if (accion === "historial")       data = getHistorial(e.parameter.responsable, e.parameter.fecha, e.parameter.desde);
+    else if (accion === "historial")       data = getHistorial(e.parameter.responsable, e.parameter.fecha, e.parameter.desde, (e.parameter.conPasos === "1" || e.parameter.conPasos === "true") && (!rolToken || rolToken === "duena"));
     else if (accion === "historialQuincenas") data = getHistorialQuincenas();
     else if (accion === "auditarCambiosTalla") data = auditarCambiosTalla(e.parameter.desde);
     else if (accion === "joyeria")        data = getJoyeria();
@@ -1219,10 +1219,15 @@ function getProductividadCostura() {
   const semIso = semDate.getFullYear() + "-" +
     String(semDate.getMonth() + 1).padStart(2, "0") + "-" +
     String(semDate.getDate()).padStart(2, "0");
+  const hace30Date = new Date(pHoy[0], pHoy[1] - 1, pHoy[2] - 29);
+  const hace30Iso = hace30Date.getFullYear() + "-" +
+    String(hace30Date.getMonth() + 1).padStart(2, "0") + "-" +
+    String(hace30Date.getDate()).padStart(2, "0");
 
   const wsLog = hoja().getSheetByName(COSTURA_LOG_SHEET);
   const operariasMap = {};
   const prendasPorOp = {};
+  const prendasLogMap = {}; // pedidoId -> { ultimaTs, enMes, pasos: { op -> { done, operaria, ts, estado } } }
   const ultimoAutorOp = {}; // pedidoId -> { op -> operaria }
   const rechazosPorMotivo = {};
   let totalRechazosMes = 0;
@@ -1230,6 +1235,13 @@ function getProductividadCostura() {
   let totalPasosSemana = 0;
   let totalPasosHoy = 0;
   let forzarCierreMes = 0;
+
+  const ensurePrendaLog = (pid) => {
+    if (!prendasLogMap[pid]) {
+      prendasLogMap[pid] = { ultimaTs: "", enMes: false, pasos: {} };
+    }
+    return prendasLogMap[pid];
+  };
 
   const ensureOp = (nom) => {
     const k = nom || "Sin nombre";
@@ -1274,7 +1286,11 @@ function getProductividadCostura() {
       if (COSTURA_OPS.indexOf(op) !== -1 && (est === "COMPLETADO" || est === "MODIFICADO")) {
         if (!ultimoAutorOp[pid]) ultimoAutorOp[pid] = {};
         ultimoAutorOp[pid][op] = operaria;
+        const pLog = ensurePrendaLog(pid);
+        pLog.pasos[op] = { done: true, operaria: operaria, ts: ts, estado: est };
+        if (ts > pLog.ultimaTs) pLog.ultimaTs = ts;
         if (enMes) {
+          pLog.enMes = true;
           const rec = ensureOp(operaria);
           rec.pasosMes++;
           rec.porOp[op] = (rec.porOp[op] || 0) + 1;
@@ -1283,6 +1299,11 @@ function getProductividadCostura() {
           if (enSem) { rec.pasosSemana++; totalPasosSemana++; }
           if (esHoy) { rec.pasosHoy++; totalPasosHoy++; }
         }
+      } else if (COSTURA_OPS.indexOf(op) !== -1 && est === "REVERSADO") {
+        const pLog = ensurePrendaLog(pid);
+        pLog.pasos[op] = { done: false, operaria: operaria, ts: ts, estado: "REVERSADO" };
+        if (ts > pLog.ultimaTs) pLog.ultimaTs = ts;
+        if (enMes) pLog.enMes = true;
       } else if (op === "FORZAR_CIERRE" && enMes) {
         forzarCierreMes++;
       } else if (op === "QC_RECHAZO" && enMes) {
@@ -1341,18 +1362,58 @@ function getProductividadCostura() {
   acumularLotes(PRETINAS_LOG_SHEET, "pretinas");
   acumularLotes(LIGAS_LOG_SHEET, "ligas");
 
-  // Contar aprobados actuales en la hoja activa
+  // Contar aprobados actuales en la hoja activa y cachear filas para trazabilidad por prenda
   let qcAprobadosActivos = 0;
   let qcRechazadosActivos = 0;
-  const wsPed = hoja().getSheetByName("Pedidos " + mesActivo());
+  const hojasDataCache = {};
+  const mesAct = mesActivo();
+  const wsPed = hoja().getSheetByName("Pedidos " + mesAct);
   if (wsPed) {
     const pDatos = wsPed.getDataRange().getDisplayValues();
+    hojasDataCache[wsPed.getName()] = pDatos;
     for (let i = 1; i < pDatos.length; i++) {
       const st = String(pDatos[i][34] || "").trim().toUpperCase();
       if (st === "APROBADO") qcAprobadosActivos++;
       else if (st === "RECHAZADO") qcRechazadosActivos++;
     }
   }
+
+  const estadosActivosPrenda = ["Pagado", "En producción", ESTADO_RUEDO_LISTO, "Empaquetado", "Entregado a delivery"];
+  const prendasDetalleAll = [];
+  Object.keys(prendasLogMap).forEach(pid => {
+    const rec = prendasLogMap[pid];
+    const hashIdx = pid.lastIndexOf("#");
+    if (hashIdx === -1) return;
+    const shName = pid.slice(0, hashIdx);
+    const filaNum = parseInt(pid.slice(hashIdx + 1), 10);
+    if (!filaNum || filaNum < 2) return;
+    if (hojasDataCache[shName] === undefined) {
+      const wsExtra = hoja().getSheetByName(shName);
+      hojasDataCache[shName] = wsExtra ? wsExtra.getDataRange().getDisplayValues() : [];
+    }
+    const rows = hojasDataCache[shName];
+    const pRow = (rows && rows[filaNum - 1]) ? rows[filaNum - 1] : null;
+    if (!pRow || !pRow[1]) return;
+    const estadoPrenda = String(pRow[11] || "").trim();
+    const enVentana = rec.enMes || (rec.ultimaTs.slice(0, 10) >= hace30Iso) || estadosActivosPrenda.indexOf(estadoPrenda) !== -1;
+    if (!enVentana) return;
+    prendasDetalleAll.push({
+      pedidoId: pid,
+      fila: filaNum,
+      cliente: String(pRow[1] || "").trim(),
+      producto: String(pRow[3] || "").trim(),
+      color: String(pRow[4] || "").trim(),
+      ruedo: String(pRow[5] || "").trim(),
+      talla: String(pRow[6] || "").trim(),
+      estado: estadoPrenda,
+      fechaEntrega: _normFechaVE(pRow[12]),
+      costura: (_esCambioDeTalla(pRow[28]) || estadoPrenda === ESTADO_RUEDO_LISTO || estadoPrenda === "Empaquetado" || estadoPrenda === "Entregado a delivery") ? "true" : "",
+      ultimaTs: rec.ultimaTs,
+      pasos: rec.pasos
+    });
+  });
+  prendasDetalleAll.sort((a, b) => String(b.ultimaTs || "").localeCompare(String(a.ultimaTs || "")));
+  const prendasDetalle = prendasDetalleAll.slice(0, 400);
 
   const scoreOp = o => o.pasosMes + o.lotes.bolsillos.mes + o.lotes.pretinas.mes + o.lotes.ligas.mes;
   const operarias = Object.values(operariasMap).sort((a, b) => scoreOp(b) - scoreOp(a));
@@ -1372,6 +1433,8 @@ function getProductividadCostura() {
     },
     rechazosPorMotivo: rechazosPorMotivo,
     operarias: operarias,
+    prendasDetalle: prendasDetalle,
+    totalPrendasDetalle: prendasDetalleAll.length,
     ligasStock: _leerLigasStock(),
     pretinasStock: _leerPretinasStock(),
     bolsillosStock: _leerBolsillosStock()
@@ -2096,7 +2159,7 @@ function editarPedido(p) {
 //   desde       → solo de esa fecha en adelante (dd/MM/yyyy)
 // Sin filtros devuelve el historial completo (>1000 pedidos, ~270 KB): las
 // pantallas que solo usan un día o una quincena deben acotar la consulta.
-function getHistorial(responsable, fecha, desde) {
+function getHistorial(responsable, fecha, desde, conPasos) {
   const estadosHistorial = ["Entregado a cliente", "Entregado a delivery"];
   const pedidos = [];
   const respFiltro = responsable ? normalizarResponsable(responsable) : null;
@@ -2109,6 +2172,7 @@ function getHistorial(responsable, fecha, desde) {
 
   const todasLasHojas = hoja().getSheets();
   const hojasP = todasLasHojas.filter(h => h.getName().startsWith("Pedidos "));
+  const histPids = {};
 
   for (const ws of hojasP) {
     const datos = ws.getDataRange().getDisplayValues();
@@ -2128,9 +2192,12 @@ function getHistorial(responsable, fecha, desde) {
         const refObj = _parseFechaVE(fechaRef);
         if (!refObj || refObj < desdeObj) continue;
       }
+      const pid = _pedidoId(ws, i + 1);
+      if (conPasos) histPids[pid] = true;
       pedidos.push({
         fila:          i + 1,
         hoja:          ws.getName(),
+        pedidoId:      pid,
         fechaRegistro: fechaReg,
         horaRegistro:  _normHoraVE(row[30]),
         fechaEntrega:  fechaEnt,
@@ -2147,7 +2214,15 @@ function getHistorial(responsable, fecha, desde) {
         montoProducto: row[9]  || "0",
         estado:        estado,
         notaTaller:    row[29] || "",
+        costura:       "true"
       });
+    }
+  }
+
+  if (conPasos && pedidos.length) {
+    const mapaPasos = _leerMapaPasosCostura(histPids);
+    for (let k = 0; k < pedidos.length; k++) {
+      pedidos[k].pasosCostura = mapaPasos[pedidos[k].pedidoId] || {};
     }
   }
 
