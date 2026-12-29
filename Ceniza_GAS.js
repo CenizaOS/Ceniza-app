@@ -7,7 +7,7 @@
 // código queda pegado en el editor pero la web app sigue sirviendo el viejo,
 // sin ningún aviso. El síntoma es siempre el mismo —"publiqué el arreglo y no
 // funciona"— y hasta ahora solo se podía diagnosticar a base de capturas.
-const VERSION_BACKEND = "2026.12.29d";
+const VERSION_BACKEND = "2026.12.29g";
 
 const SHEET_ID = "1xWtQo2E4supdMs0vpHMvMQNXxEsiCI53j399qJzV8RE";
 // La hoja y el mes activo se abren SOLO cuando una consulta los necesita.
@@ -686,7 +686,7 @@ const COSTURA_LOG_SHEET   = "costura_log";
 const BOLSILLOS_LOG_SHEET = "bolsillos_log";
 const PRETINAS_LOG_SHEET  = "pretinas_log";
 const LIGAS_LOG_SHEET     = "ligas_log";
-const COSTURA_OPS         = ["ARMADO", "PEGAR_BOLSILLOS", "CERRADO", "PRETINA", "RUEDO"];
+const COSTURA_OPS         = ["ARMADO", "PEGAR_BOLSILLOS", "CERRADO", "PRETINA", "CORTE_RUEDO", "RUEDO"];
 const COSTURA_LOG_ESTADOS = ["COMPLETADO", "MODIFICADO", "REVERSADO"];
 const QC_MOTIVOS_RECHAZO  = ["Tiro", "Bolsillo", "Cierre", "Pretina", "Ruedo", "Hilo", "Hueco / Falla de tela"];
 const QC_MOTIVO_A_OP      = {
@@ -729,7 +729,7 @@ function _appendCosturaLog(pedidoId, operacion, operaria, estado, detalle) {
 
 function _opsParaProducto(producto) {
   if (String(producto || "").toLowerCase().indexOf("pareo") !== -1) {
-    return ["ARMADO", "CERRADO", "PRETINA", "RUEDO"];
+    return ["ARMADO", "CERRADO", "PRETINA", "CORTE_RUEDO", "RUEDO"];
   }
   return COSTURA_OPS;
 }
@@ -1264,7 +1264,7 @@ function getProductividadCostura() {
         pasosSemana: 0,
         pasosMes: 0,
         prendasMes: 0,
-        porOp: { ARMADO: 0, PEGAR_BOLSILLOS: 0, CERRADO: 0, PRETINA: 0, RUEDO: 0 },
+        porOp: { ARMADO: 0, PEGAR_BOLSILLOS: 0, CERRADO: 0, PRETINA: 0, CORTE_RUEDO: 0, RUEDO: 0 },
         rechazosMes: 0,
         rechazosDetalle: {}
       };
