@@ -7,7 +7,7 @@
 // código queda pegado en el editor pero la web app sigue sirviendo el viejo,
 // sin ningún aviso. El síntoma es siempre el mismo —"publiqué el arreglo y no
 // funciona"— y hasta ahora solo se podía diagnosticar a base de capturas.
-const VERSION_BACKEND = "2026.12.29";
+const VERSION_BACKEND = "2026.12.29c";
 
 const SHEET_ID = "1xWtQo2E4supdMs0vpHMvMQNXxEsiCI53j399qJzV8RE";
 // La hoja y el mes activo se abren SOLO cuando una consulta los necesita.
@@ -225,8 +225,10 @@ const RUTAS_ROL = {
   marcarPasoCostura:    ["costura", "duena"],
   ingresoBolsillos:     ["costura", "duena"],
   consumoBolsillos:     ["costura", "duena"],
-  ingresoLigas:         ["corte", "duena"],
-  consumoLigas:         ["corte", "duena"],
+  ingresoPretinas:      ["costura", "duena"],
+  consumoPretinas:      ["costura", "duena"],
+  ingresoLigas:         ["corte", "costura", "duena"],
+  consumoLigas:         ["corte", "costura", "duena"],
   registrarQC:          ["empaque", "duena"],
   registrarPedidos:     ["vendedora", "duena"],
   editarPedido:         ["vendedora", "duena"],
@@ -246,7 +248,7 @@ const RUTAS_ROL = {
 const CONFIG_POR_ROL = {
   vendedora:  ["ceniza_arreglos"],                            // pestaña Recogidas
   corte:      ["ceniza_arreglos", "ceniza_cortados_stock", "ceniza_cortados_diario", "ceniza_ligas_stock"], // Arreglos + inv. cortados + ligas
-  costura:    ["ceniza_arreglos", "ceniza_bolsillos_stock", "ceniza_costura_operarias"], // Arreglos + bolsillos + operarias
+  costura:    ["ceniza_arreglos", "ceniza_bolsillos_stock", "ceniza_pretinas_stock", "ceniza_ligas_stock", "ceniza_costura_operarias"], // Arreglos + lotes + operarias
   empaque:    ["ceniza_arreglos"],                            // arreglos + su cola
   delivery:   ["ceniza_arreglos", "ceniza_caja_delivery"],    // arreglos + su caja
   produccion: [],                                             // solo la ruta joyeria
@@ -407,6 +409,8 @@ function doGet(e) {
     else if (accion === "marcarPasoCostura") data = _conLock(() => marcarPasoCostura(e.parameter, rolToken));
     else if (accion === "ingresoBolsillos")  data = _conLock(() => ingresoBolsillos(e.parameter, rolToken));
     else if (accion === "consumoBolsillos")  data = _conLock(() => consumoBolsillos(e.parameter, rolToken));
+    else if (accion === "ingresoPretinas")   data = _conLock(() => ingresoPretinas(e.parameter, rolToken));
+    else if (accion === "consumoPretinas")   data = _conLock(() => consumoPretinas(e.parameter, rolToken));
     else if (accion === "ingresoLigas")      data = _conLock(() => ingresoLigas(e.parameter, rolToken));
     else if (accion === "consumoLigas")      data = _conLock(() => consumoLigas(e.parameter, rolToken));
     else if (accion === "registrarQC")       data = _conLock(() => registrarQC(e.parameter, rolToken));
@@ -683,6 +687,7 @@ function marcarRuedo(p, rol) {
 // ─── COSTURA: 5 OPERACIONES, LOG DE TRAZABILIDAD, BOLSILLOS Y QC ─────────────
 const COSTURA_LOG_SHEET   = "costura_log";
 const BOLSILLOS_LOG_SHEET = "bolsillos_log";
+const PRETINAS_LOG_SHEET  = "pretinas_log";
 const LIGAS_LOG_SHEET     = "ligas_log";
 const COSTURA_OPS         = ["ARMADO", "PEGAR_BOLSILLOS", "CERRADO", "PRETINA", "RUEDO"];
 const COSTURA_LOG_ESTADOS = ["COMPLETADO", "MODIFICADO", "REVERSADO"];
@@ -781,20 +786,63 @@ function _pasosCosturaDePedido(pedidoId) {
   return mapa[pedidoId] || {};
 }
 
-function _getBolsillosLogSheet() {
-  let ws = hoja().getSheetByName(BOLSILLOS_LOG_SHEET);
+const LOTES_CFG = {
+  bolsillos: {
+    configKey:   "ceniza_bolsillos_stock",
+    logSheet:    BOLSILLOS_LOG_SHEET,
+    itemField:   "color",
+    userField:   "operaria",
+    respField:   "bolsillosStock",
+    hasPedidoCol: true,
+    defaultKey:  "",
+    defaultUser: "Costura",
+    sinLabel:    "bolsillos",
+    faltaErr:    "Falta el color"
+  },
+  pretinas: {
+    configKey:   "ceniza_pretinas_stock",
+    logSheet:    PRETINAS_LOG_SHEET,
+    itemField:   "color",
+    userField:   "operaria",
+    respField:   "pretinasStock",
+    hasPedidoCol: false,
+    defaultKey:  "General",
+    defaultUser: "Costura",
+    sinLabel:    "pretinas",
+    faltaErr:    "Falta el color o categoría"
+  },
+  ligas: {
+    configKey:   "ceniza_ligas_stock",
+    logSheet:    LIGAS_LOG_SHEET,
+    itemField:   "talla",
+    userField:   "usuario",
+    respField:   "ligasStock",
+    hasPedidoCol: false,
+    defaultKey:  "General",
+    defaultUser: "Corte",
+    sinLabel:    "ligas",
+    faltaErr:    "Falta la talla o categoría"
+  }
+};
+
+function _getLoteLogSheet(tipo) {
+  const cfg = LOTES_CFG[tipo];
+  let ws = hoja().getSheetByName(cfg.logSheet);
   if (!ws) {
-    ws = hoja().insertSheet(BOLSILLOS_LOG_SHEET);
-    ws.getRange(1, 1, 1, 9).setValues([["log_id", "fecha_hora", "color", "delta", "saldo", "lote", "operaria", "notas", "pedido_id"]]);
-    ws.getRange(1, 1, 1, 9).setFontWeight("bold");
+    ws = hoja().insertSheet(cfg.logSheet);
+    const hdr = ["log_id", "fecha_hora", cfg.itemField, "delta", "saldo", "lote", cfg.userField, "notas"];
+    if (cfg.hasPedidoCol) hdr.push("pedido_id");
+    ws.getRange(1, 1, 1, hdr.length).setValues([hdr]);
+    ws.getRange(1, 1, 1, hdr.length).setFontWeight("bold");
     ws.setFrozenRows(1);
   }
   return ws;
 }
 
-function _leerBolsillosStock() {
-  const raw = _leerConfigJSON(_configInterna(), "ceniza_bolsillos_stock", null);
-  const out = { nextLote: 1, items: {} };
+function _leerLoteStock(tipo) {
+  const cfg = LOTES_CFG[tipo];
+  const raw = _leerConfigJSON(_configInterna(), cfg.configKey, null);
+  const out = { nextLote: 1, items: {}, historial: [] };
   if (raw && typeof raw === "object" && !Array.isArray(raw)) {
     const nl = parseInt(raw.nextLote, 10);
     if (!isNaN(nl) && nl >= 1) out.nextLote = nl;
@@ -802,28 +850,43 @@ function _leerBolsillosStock() {
       Object.keys(raw.items).forEach(k => {
         const it = raw.items[k];
         if (!it || typeof it !== "object") return;
-        const color = String(it.color || k).trim();
-        if (!color) return;
-        out.items[color] = {
-          color: color,
+        const clave = String(it[cfg.itemField] || k).trim();
+        if (!clave) return;
+        const rowObj = {
           qty: Math.max(0, parseInt(it.qty, 10) || 0),
           lote: parseInt(it.lote, 10) || 0,
           fecha: String(it.fecha || "").trim(),
-          operaria: String(it.operaria || "").trim(),
           notas: String(it.notas || "").trim()
         };
+        rowObj[cfg.itemField] = clave;
+        rowObj[cfg.userField] = String(it[cfg.userField] || it.operaria || it.usuario || "").trim();
+        out.items[clave] = rowObj;
+      });
+    }
+    if (Array.isArray(raw.historial)) {
+      out.historial = raw.historial.slice(0, 40).filter(h => h && typeof h === "object").map(h => {
+        const entry = {
+          lote: parseInt(h.lote, 10) || 0,
+          delta: parseInt(h.delta, 10) || 0,
+          saldo: Math.max(0, parseInt(h.saldo, 10) || 0),
+          iso: String(h.iso || "").trim(),
+          notas: String(h.notas || "").trim()
+        };
+        entry[cfg.itemField] = String(h[cfg.itemField] || h.color || h.talla || "").trim();
+        entry[cfg.userField] = String(h[cfg.userField] || h.operaria || h.usuario || "").trim();
+        return entry;
       });
     }
   }
   return out;
 }
 
-function _guardarBolsillosStock(stockObj) {
-  return guardarConfig("ceniza_bolsillos_stock", JSON.stringify(stockObj), "duena");
+function _guardarLoteStock(tipo, stockObj) {
+  return guardarConfig(LOTES_CFG[tipo].configKey, JSON.stringify(stockObj), "duena");
 }
 
-function _buscarClaveBolsillo(items, color) {
-  const buscado = String(color || "").trim().toLowerCase();
+function _buscarClaveInsensible(items, clave) {
+  const buscado = String(clave || "").trim().toLowerCase();
   if (!buscado) return "";
   const keys = Object.keys(items || {});
   for (let i = 0; i < keys.length; i++) {
@@ -832,52 +895,93 @@ function _buscarClaveBolsillo(items, color) {
   return "";
 }
 
-function _ajustarBolsilloStock(color, delta, operaria, pedidoId, notas, esTanda) {
-  const colorLimpio = String(color || "").trim();
-  if (!colorLimpio) return { adjusted: false, reason: "sin_color" };
-  const stock = _leerBolsillosStock();
-  let key = _buscarClaveBolsillo(stock.items, colorLimpio);
+function _ajustarLoteStock(tipo, clave, delta, usuario, pedidoId, notas, esTanda) {
+  const cfg = LOTES_CFG[tipo];
+  const claveLimpia = String(clave || "").trim();
+  if (!claveLimpia) return { adjusted: false, reason: "sin_clave" };
+  const stock = _leerLoteStock(tipo);
+  let key = _buscarClaveInsensible(stock.items, claveLimpia);
   if (!key) {
     if (!esTanda || delta <= 0) {
       return { adjusted: false, reason: "sin_stock", stock: stock };
     }
-    key = colorLimpio;
-    stock.items[key] = { color: key, qty: 0, lote: 0, fecha: "", operaria: "", notas: "" };
+    key = claveLimpia;
+    const baseItem = { qty: 0, lote: 0, fecha: "", notas: "" };
+    baseItem[cfg.itemField] = key;
+    baseItem[cfg.userField] = "";
+    stock.items[key] = baseItem;
   }
   const item = stock.items[key];
   if (delta < 0 && item.qty <= 0) {
-    return { adjusted: false, reason: "en_cero", color: key, restante: 0, stock: stock };
+    const zeroRes = { adjusted: false, reason: "en_cero", restante: 0, stock: stock };
+    zeroRes[cfg.itemField] = key;
+    return zeroRes;
   }
   const nuevoSaldo = Math.max(0, item.qty + delta);
   const deltaReal = nuevoSaldo - item.qty;
   item.qty = nuevoSaldo;
 
+  const isoAhora = _isoAhoraCaracas();
+  const notasLimpias = String(notas || "").trim().slice(0, 120);
+  const userLimpio = String(usuario || "").trim() || cfg.defaultUser;
   let loteUsado = item.lote || 0;
   if (esTanda && deltaReal > 0) {
     loteUsado = stock.nextLote || 1;
     stock.nextLote = loteUsado + 1;
     item.lote = loteUsado;
     item.fecha = Utilities.formatDate(new Date(), "America/Caracas", "dd/MM");
-    item.operaria = operaria || item.operaria;
-    if (notas !== undefined) item.notas = String(notas || "").trim();
+    item[cfg.userField] = userLimpio;
+    if (notas !== undefined) item.notas = notasLimpias;
   }
 
-  _guardarBolsillosStock(stock);
-  const wsLog = _getBolsillosLogSheet();
+  // En el historial del modal guardamos tandas y ajustes manuales (no cada pantalón individual)
+  if (deltaReal !== 0 && !pedidoId) {
+    const hEntry = {
+      lote: (esTanda && deltaReal > 0) ? loteUsado : 0,
+      delta: deltaReal,
+      saldo: nuevoSaldo,
+      iso: isoAhora,
+      notas: notasLimpias
+    };
+    hEntry[cfg.itemField] = key;
+    hEntry[cfg.userField] = userLimpio;
+    stock.historial.unshift(hEntry);
+    if (stock.historial.length > 40) stock.historial = stock.historial.slice(0, 40);
+  }
+
+  _guardarLoteStock(tipo, stock);
+  const wsLog = _getLoteLogSheet(tipo);
   const nextRow = wsLog.getLastRow() + 1;
   wsLog.getRange(nextRow, 2).setNumberFormat("@");
-  wsLog.getRange(nextRow, 1, 1, 9).setValues([[
+  const logRow = [
     Utilities.getUuid(),
-    _isoAhoraCaracas(),
+    isoAhora,
     key,
     deltaReal,
     nuevoSaldo,
-    loteUsado || "",
-    operaria || "",
-    String(notas || "").trim(),
-    pedidoId || ""
-  ]]);
-  return { adjusted: deltaReal !== 0, delta: deltaReal, color: key, restante: nuevoSaldo, lote: loteUsado, stock: stock };
+    (esTanda && deltaReal > 0) ? loteUsado : "",
+    userLimpio,
+    notasLimpias
+  ];
+  if (cfg.hasPedidoCol) logRow.push(pedidoId || "");
+  wsLog.getRange(nextRow, 1, 1, logRow.length).setValues([logRow]);
+
+  const out = {
+    adjusted: deltaReal !== 0,
+    delta: deltaReal,
+    restante: nuevoSaldo,
+    lote: (esTanda && deltaReal > 0) ? loteUsado : 0,
+    stock: stock
+  };
+  out[cfg.itemField] = key;
+  return out;
+}
+
+function _leerBolsillosStock() { return _leerLoteStock("bolsillos"); }
+function _leerPretinasStock()  { return _leerLoteStock("pretinas"); }
+function _leerLigasStock()     { return _leerLoteStock("ligas"); }
+function _ajustarBolsilloStock(color, delta, operaria, pedidoId, notas, esTanda) {
+  return _ajustarLoteStock("bolsillos", color, delta, operaria, pedidoId, notas, esTanda);
 }
 
 function marcarPasoCostura(p, rol) {
@@ -941,12 +1045,53 @@ function marcarPasoCostura(p, rol) {
     _appendCosturaLog(pedidoId, op, operaria, est, detalle);
     const pasosActualizados = _pasosCosturaDePedido(pedidoId);
 
+    // Al completar el último paso requerido (con Corte recibido), cerrar Costura lista automáticamente
+    const completados = opsPermitidas.filter(k => pasosActualizados[k] && pasosActualizados[k].done).length;
+    const valsRuedo = ws.getRange(fila, 28, 1, 2).getDisplayValues()[0];
+    let corteVal = _esCambioDeTalla(valsRuedo[0]);
+    let costuraVal = _esCambioDeTalla(valsRuedo[1]);
+    if (actual === ESTADO_RUEDO_LISTO && !corteVal && !costuraVal) {
+      corteVal = true;
+      costuraVal = true;
+    }
+    let nuevoEstado = actual;
+    let qcCleared = false;
+
+    if (completados === opsPermitidas.length && corteRecibido) {
+      if (!ws.getRange(1, 28).getValue()) ws.getRange(1, 28).setValue("Corte");
+      if (!ws.getRange(1, 29).getValue()) ws.getRange(1, 29).setValue("Costura");
+      costuraVal = true;
+      nuevoEstado = (corteVal && costuraVal) ? ESTADO_RUEDO_LISTO : "En producción";
+      ws.getRange(fila, 28, 1, 2).setValues([[corteVal ? "true" : "", "true"]]);
+      if (nuevoEstado !== actual) ws.getRange(fila, 12).setValue(nuevoEstado);
+      const qcActual = String(ws.getRange(fila, 35).getDisplayValue() || "").trim().toUpperCase();
+      if (qcActual === "RECHAZADO") {
+        ws.getRange(fila, 35, 1, 5).setValues([["", "", "", "", ""]]);
+        qcCleared = true;
+      }
+    } else if (est === "REVERSADO" && costuraVal) {
+      costuraVal = false;
+      nuevoEstado = "En producción";
+      ws.getRange(fila, 28, 1, 2).setValues([[corteVal ? "true" : "", ""]]);
+      if (nuevoEstado !== actual) ws.getRange(fila, 12).setValue(nuevoEstado);
+    }
+
     const resp = {
       success: true,
       fila: fila,
       pedidoId: pedidoId,
-      pasosCostura: pasosActualizados
+      pasosCostura: pasosActualizados,
+      corte: corteVal ? "true" : "",
+      costura: costuraVal ? "true" : "",
+      estado: nuevoEstado
     };
+    if (qcCleared) {
+      resp.qcStatus = "";
+      resp.qcMotivo = "";
+      resp.qcNota   = "";
+      resp.qcUser   = "";
+      resp.qcTimestamp = "";
+    }
     if (bolsillosResp) {
       resp.bolsillosStock   = bolsillosResp;
       resp.bolsilloDelta    = bolsilloDelta;
@@ -959,206 +1104,55 @@ function marcarPasoCostura(p, rol) {
   }
 }
 
-function ingresoBolsillos(p, rol) {
+function _ingresoLote(tipo, p) {
   try {
-    const color = String(p.color || "").trim();
+    const cfg = LOTES_CFG[tipo];
+    const clave = String(p[cfg.itemField] || p.color || p.talla || cfg.defaultKey).trim();
     const cantidad = parseInt(p.cantidad, 10);
-    const operaria = String(p.operaria || "").trim() || "Costura";
+    const usuario = String(p[cfg.userField] || p.operaria || p.usuario || "").trim() || cfg.defaultUser;
     const notas = String(p.notas || "").trim().slice(0, 120);
-    if (!color) return { success: false, error: "Falta el color" };
+    if (!clave) return { success: false, error: cfg.faltaErr };
     if (isNaN(cantidad) || cantidad <= 0) return { success: false, error: "Cantidad inválida" };
-    const aj = _ajustarBolsilloStock(color, cantidad, operaria, "", notas, true);
-    return {
-      success: true,
-      color: aj.color,
-      restante: aj.restante,
-      lote: aj.lote,
-      bolsillosStock: aj.stock
-    };
+    const aj = _ajustarLoteStock(tipo, clave, cantidad, usuario, "", notas, true);
+    const resp = { success: true, restante: aj.restante, lote: aj.lote };
+    resp[cfg.itemField] = aj[cfg.itemField];
+    resp[cfg.respField] = aj.stock;
+    return resp;
   } catch (err) {
     return { success: false, error: err.message };
   }
 }
 
-function consumoBolsillos(p, rol) {
+function _consumoLote(tipo, p) {
   try {
-    const color = String(p.color || "").trim();
+    const cfg = LOTES_CFG[tipo];
+    const clave = String(p[cfg.itemField] || p.color || p.talla || cfg.defaultKey).trim();
     const cantidad = parseInt(p.cantidad || "1", 10);
-    const operaria = String(p.operaria || "").trim() || "Costura";
-    if (!color) return { success: false, error: "Falta el color" };
-    if (isNaN(cantidad) || cantidad <= 0) return { success: false, error: "Cantidad inválida" };
-    const aj = _ajustarBolsilloStock(color, -cantidad, operaria, "", "Descuento manual", false);
-    if (!aj.adjusted) {
-      return { success: false, error: "No hay bolsillos disponibles para " + color, bolsillosStock: aj.stock };
-    }
-    return {
-      success: true,
-      color: aj.color,
-      restante: aj.restante,
-      bolsillosStock: aj.stock
-    };
-  } catch (err) {
-    return { success: false, error: err.message };
-  }
-}
-
-// ─── CORTE DE LIGAS POR TANDAS / LOTES (Corte) ──────────────────────────────
-function _getLigasLogSheet() {
-  let ws = hoja().getSheetByName(LIGAS_LOG_SHEET);
-  if (!ws) {
-    ws = hoja().insertSheet(LIGAS_LOG_SHEET);
-    ws.getRange(1, 1, 1, 8).setValues([["log_id", "fecha_hora", "talla", "delta", "saldo", "lote", "usuario", "notas"]]);
-    ws.getRange(1, 1, 1, 8).setFontWeight("bold");
-    ws.setFrozenRows(1);
-  }
-  return ws;
-}
-
-function _leerLigasStock() {
-  const raw = _leerConfigJSON(_configInterna(), "ceniza_ligas_stock", null);
-  const out = { nextLote: 1, items: {}, historial: [] };
-  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-    const nl = parseInt(raw.nextLote, 10);
-    if (!isNaN(nl) && nl >= 1) out.nextLote = nl;
-    if (raw.items && typeof raw.items === "object" && !Array.isArray(raw.items)) {
-      Object.keys(raw.items).forEach(k => {
-        const it = raw.items[k];
-        if (!it || typeof it !== "object") return;
-        const talla = String(it.talla || k).trim();
-        if (!talla) return;
-        out.items[talla] = {
-          talla: talla,
-          qty: Math.max(0, parseInt(it.qty, 10) || 0),
-          lote: parseInt(it.lote, 10) || 0,
-          fecha: String(it.fecha || "").trim(),
-          usuario: String(it.usuario || "").trim(),
-          notas: String(it.notas || "").trim()
-        };
-      });
-    }
-    if (Array.isArray(raw.historial)) {
-      out.historial = raw.historial.slice(0, 40).filter(h => h && typeof h === "object").map(h => ({
-        lote: parseInt(h.lote, 10) || 0,
-        talla: String(h.talla || "").trim(),
-        delta: parseInt(h.delta, 10) || 0,
-        saldo: Math.max(0, parseInt(h.saldo, 10) || 0),
-        iso: String(h.iso || "").trim(),
-        usuario: String(h.usuario || "").trim(),
-        notas: String(h.notas || "").trim()
-      }));
-    }
-  }
-  return out;
-}
-
-function _guardarLigasStock(stockObj) {
-  return guardarConfig("ceniza_ligas_stock", JSON.stringify(stockObj), "duena");
-}
-
-function _ajustarLigasStock(talla, delta, usuario, notas, esTanda) {
-  const tallaLimpia = String(talla || "").trim();
-  if (!tallaLimpia) return { adjusted: false, reason: "sin_talla" };
-  const stock = _leerLigasStock();
-  let key = _buscarClaveBolsillo(stock.items, tallaLimpia);
-  if (!key) {
-    if (!esTanda || delta <= 0) {
-      return { adjusted: false, reason: "sin_stock", stock: stock };
-    }
-    key = tallaLimpia;
-    stock.items[key] = { talla: key, qty: 0, lote: 0, fecha: "", usuario: "", notas: "" };
-  }
-  const item = stock.items[key];
-  if (delta < 0 && item.qty <= 0) {
-    return { adjusted: false, reason: "en_cero", talla: key, restante: 0, stock: stock };
-  }
-  const nuevoSaldo = Math.max(0, item.qty + delta);
-  const deltaReal = nuevoSaldo - item.qty;
-  item.qty = nuevoSaldo;
-
-  const isoAhora = _isoAhoraCaracas();
-  const notasLimpias = String(notas || "").trim().slice(0, 120);
-  const userLimpio = String(usuario || "").trim() || "Corte";
-  let loteUsado = item.lote || 0;
-  if (esTanda && deltaReal > 0) {
-    loteUsado = stock.nextLote || 1;
-    stock.nextLote = loteUsado + 1;
-    item.lote = loteUsado;
-    item.fecha = Utilities.formatDate(new Date(), "America/Caracas", "dd/MM");
-    item.usuario = userLimpio;
-    if (notas !== undefined) item.notas = notasLimpias;
-  }
-
-  if (deltaReal !== 0) {
-    stock.historial.unshift({
-      lote: (esTanda && deltaReal > 0) ? loteUsado : 0,
-      talla: key,
-      delta: deltaReal,
-      saldo: nuevoSaldo,
-      iso: isoAhora,
-      usuario: userLimpio,
-      notas: notasLimpias
-    });
-    if (stock.historial.length > 40) stock.historial = stock.historial.slice(0, 40);
-  }
-
-  _guardarLigasStock(stock);
-  const wsLog = _getLigasLogSheet();
-  const nextRow = wsLog.getLastRow() + 1;
-  wsLog.getRange(nextRow, 2).setNumberFormat("@");
-  wsLog.getRange(nextRow, 1, 1, 8).setValues([[
-    Utilities.getUuid(),
-    isoAhora,
-    key,
-    deltaReal,
-    nuevoSaldo,
-    (esTanda && deltaReal > 0) ? loteUsado : "",
-    userLimpio,
-    notasLimpias
-  ]]);
-  return { adjusted: deltaReal !== 0, delta: deltaReal, talla: key, restante: nuevoSaldo, lote: (esTanda && deltaReal > 0) ? loteUsado : 0, stock: stock };
-}
-
-function ingresoLigas(p, rol) {
-  try {
-    const talla = String(p.talla || "General").trim() || "General";
-    const cantidad = parseInt(p.cantidad, 10);
-    const usuario = String(p.usuario || "").trim() || "Corte";
-    const notas = String(p.notas || "").trim().slice(0, 120);
-    if (isNaN(cantidad) || cantidad <= 0) return { success: false, error: "Cantidad inválida" };
-    const aj = _ajustarLigasStock(talla, cantidad, usuario, notas, true);
-    return {
-      success: true,
-      talla: aj.talla,
-      restante: aj.restante,
-      lote: aj.lote,
-      ligasStock: aj.stock
-    };
-  } catch (err) {
-    return { success: false, error: err.message };
-  }
-}
-
-function consumoLigas(p, rol) {
-  try {
-    const talla = String(p.talla || "General").trim() || "General";
-    const cantidad = parseInt(p.cantidad || "1", 10);
-    const usuario = String(p.usuario || "").trim() || "Corte";
+    const usuario = String(p[cfg.userField] || p.operaria || p.usuario || "").trim() || cfg.defaultUser;
     const notas = String(p.notas || "").trim().slice(0, 120) || "Descuento manual";
+    if (!clave) return { success: false, error: cfg.faltaErr };
     if (isNaN(cantidad) || cantidad <= 0) return { success: false, error: "Cantidad inválida" };
-    const aj = _ajustarLigasStock(talla, -cantidad, usuario, notas, false);
+    const aj = _ajustarLoteStock(tipo, clave, -cantidad, usuario, "", notas, false);
     if (!aj.adjusted) {
-      return { success: false, error: "No hay ligas disponibles para " + talla, ligasStock: aj.stock };
+      const errResp = { success: false, error: "No hay " + cfg.sinLabel + " disponibles para " + clave };
+      errResp[cfg.respField] = aj.stock;
+      return errResp;
     }
-    return {
-      success: true,
-      talla: aj.talla,
-      restante: aj.restante,
-      ligasStock: aj.stock
-    };
+    const resp = { success: true, restante: aj.restante };
+    resp[cfg.itemField] = aj[cfg.itemField];
+    resp[cfg.respField] = aj.stock;
+    return resp;
   } catch (err) {
     return { success: false, error: err.message };
   }
 }
+
+function ingresoBolsillos(p, rol) { return _ingresoLote("bolsillos", p); }
+function consumoBolsillos(p, rol) { return _consumoLote("bolsillos", p); }
+function ingresoPretinas(p, rol)  { return _ingresoLote("pretinas", p); }
+function consumoPretinas(p, rol)  { return _consumoLote("pretinas", p); }
+function ingresoLigas(p, rol)     { return _ingresoLote("ligas", p); }
+function consumoLigas(p, rol)     { return _consumoLote("ligas", p); }
 
 function registrarQC(p, rol) {
   try {
@@ -1362,6 +1356,7 @@ function getProductividadCostura() {
     rechazosPorMotivo: rechazosPorMotivo,
     operarias: operarias,
     ligasStock: _leerLigasStock(),
+    pretinasStock: _leerPretinasStock(),
     bolsillosStock: _leerBolsillosStock()
   };
 }
@@ -1532,6 +1527,8 @@ function getProduccion(rol) {
   };
   if (incluirCosturaMeta) {
     resp.bolsillosStock   = _leerBolsillosStock();
+    resp.pretinasStock    = _leerPretinasStock();
+    resp.ligasStock       = _leerLigasStock();
     resp.costuraOperarias = _leerConfigJSON(_configInterna(), "ceniza_costura_operarias", null);
   }
   if (!rol || rol === "corte" || rol === "duena") {
