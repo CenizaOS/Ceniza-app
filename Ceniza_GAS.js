@@ -7,7 +7,7 @@
 // código queda pegado en el editor pero la web app sigue sirviendo el viejo,
 // sin ningún aviso. El síntoma es siempre el mismo —"publiqué el arreglo y no
 // funciona"— y hasta ahora solo se podía diagnosticar a base de capturas.
-const VERSION_BACKEND = "2026.12.29i";
+const VERSION_BACKEND = "2026.12.29j";
 
 const SHEET_ID = "1xWtQo2E4supdMs0vpHMvMQNXxEsiCI53j399qJzV8RE";
 // La hoja y el mes activo se abren SOLO cuando una consulta los necesita.
@@ -551,30 +551,6 @@ function marcarRuedo(p, rol) {
 
     const prevCorte = corte;
     const marcado = _esCambioDeTalla(p.valor);
-
-    // Candado 3: para cerrar Costura lista deben estar los pasos completos
-    // (5/5 en Clásico, 4/4 sin bolsillo en Pareo), salvo autorización de supervisor.
-    if (paso === "costura" && marcado && rol === "costura") {
-      const pid = _pedidoId(ws, fila);
-      const prodPrenda = String(ws.getRange(fila, 4).getDisplayValue() || "").trim();
-      const opsReq = _opsParaProducto(prodPrenda);
-      const pasos = _pasosCosturaDePedido(pid);
-      const completados = opsReq.filter(op => pasos[op] && pasos[op].done).length;
-      if (completados < opsReq.length) {
-        const pinSup = String(p.pinSupervisor || "").trim();
-        const pinDuena = String((_leerPines().duena) || "").trim();
-        if (p.forzar === "true" && pinDuena && pinSup === pinDuena) {
-          const operariaActiva = String(p.operaria || "Costura").trim();
-          _appendCosturaLog(pid, "FORZAR_CIERRE", "Supervisor (Dueña)", "COMPLETADO",
-            "Omitió pasos (" + completados + "/" + opsReq.length + ") · " + operariaActiva);
-        } else {
-          return {
-            success: false,
-            error: "Bloqueado: completa los " + opsReq.length + " pasos de costura (" + completados + "/" + opsReq.length + ") antes de marcar Costura lista."
-          };
-        }
-      }
-    }
 
     if (paso === "corte") corte = marcado;
     else if (paso === "corte_recibido") corteRecibido = marcado;
