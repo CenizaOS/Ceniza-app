@@ -7,7 +7,7 @@
 // código queda pegado en el editor pero la web app sigue sirviendo el viejo,
 // sin ningún aviso. El síntoma es siempre el mismo —"publiqué el arreglo y no
 // funciona"— y hasta ahora solo se podía diagnosticar a base de capturas.
-const VERSION_BACKEND = "2026.12.29c";
+const VERSION_BACKEND = "2026.12.29d";
 
 const SHEET_ID = "1xWtQo2E4supdMs0vpHMvMQNXxEsiCI53j399qJzV8RE";
 // La hoja y el mes activo se abren SOLO cuando una consulta los necesita.
@@ -224,11 +224,8 @@ const RUTAS_ROL = {
   marcarRuedo:          ["corte", "costura", "duena"],
   marcarPasoCostura:    ["costura", "duena"],
   ingresoBolsillos:     ["costura", "duena"],
-  consumoBolsillos:     ["costura", "duena"],
   ingresoPretinas:      ["costura", "duena"],
-  consumoPretinas:      ["costura", "duena"],
   ingresoLigas:         ["corte", "costura", "duena"],
-  consumoLigas:         ["corte", "costura", "duena"],
   registrarQC:          ["empaque", "duena"],
   registrarPedidos:     ["vendedora", "duena"],
   editarPedido:         ["vendedora", "duena"],
@@ -247,8 +244,8 @@ const RUTAS_ROL = {
 // todas. Un perfil que no esté aquí no ve ninguna.
 const CONFIG_POR_ROL = {
   vendedora:  ["ceniza_arreglos"],                            // pestaña Recogidas
-  corte:      ["ceniza_arreglos", "ceniza_cortados_stock", "ceniza_cortados_diario", "ceniza_ligas_stock"], // Arreglos + inv. cortados + ligas
-  costura:    ["ceniza_arreglos", "ceniza_bolsillos_stock", "ceniza_pretinas_stock", "ceniza_ligas_stock", "ceniza_costura_operarias"], // Arreglos + lotes + operarias
+  corte:      ["ceniza_arreglos", "ceniza_cortados_stock", "ceniza_cortados_diario"], // Arreglos + inv. cortados (ligas solo vía ingresoLigas)
+  costura:    ["ceniza_arreglos"],                            // Arreglos (nombres y ajustes de lotes solo Administración)
   empaque:    ["ceniza_arreglos"],                            // arreglos + su cola
   delivery:   ["ceniza_arreglos", "ceniza_caja_delivery"],    // arreglos + su caja
   produccion: [],                                             // solo la ruta joyeria
